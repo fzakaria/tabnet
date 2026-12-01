@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"tailscale.com/client/local"
+	"tailscale.com/envknob"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/ipn/store/mem"
 	"tailscale.com/tsnet"
@@ -84,6 +85,11 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 	if cfg.ControlURL == "" || cfg.AuthKey == "" {
 		return nil, errors.New("node: ControlURL and AuthKey are required")
 	}
+
+	// Tailscale's client uploads its own log to Tailscale's log service
+	// unless told not to. A tabnet node is nobody's Tailscale customer,
+	// and its log names the members it meets, so no build uploads one.
+	envknob.SetNoLogsNoSupport()
 
 	server := &tsnet.Server{
 		ControlURL: cfg.ControlURL,

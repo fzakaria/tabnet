@@ -129,6 +129,13 @@ func TestTwoNodes(t *testing.T) {
 	alice := signInAndJoin(t, gateURL, "alice")
 	bob := signInAndJoin(t, gateURL, "bob")
 
+	// A node must not upload its log to Tailscale's log service: the log
+	// names the members the node meets, and a tabnet node is not a
+	// Tailscale customer's. Starting a node has to have switched that off.
+	if !envknob.NoLogsNoSupport() {
+		t.Error("starting a node left Tailscale's log upload on")
+	}
+
 	go alice.Serve(func(w http.ResponseWriter, r *http.Request, from node.Identity) {
 		if r.URL.Path != greetingPath {
 			http.NotFound(w, r)
