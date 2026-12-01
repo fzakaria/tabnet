@@ -80,14 +80,27 @@ export function mountPages(network, members) {
   const saved = document.getElementById("page-saved");
   const viewer = document.getElementById("page-viewer");
   const title = document.getElementById("page-title");
-  const frame = document.getElementById("page-frame");
+  let frame = document.getElementById("page-frame");
 
   source.value = localStorage.getItem(STORAGE_KEY) ?? DEFAULT_PAGE;
 
-  // Render HTML inside the sandboxed iframe with a header label.
+  // Render HTML inside a sandboxed iframe with a header label.
+  //
+  // Each call puts a new iframe in place of the last one. Chromium draws a
+  // sandboxed iframe in a process of its own, and an iframe given a second
+  // document kept showing the first: "Loading ..." stayed on screen after
+  // the page had arrived, until the pointer moved over the iframe.
   const show = (heading, html) => {
     title.textContent = heading;
-    frame.srcdoc = FRAME_POLICY + FRAME_STYLE + html;
+
+    const fresh = document.createElement("iframe");
+    fresh.id = frame.id;
+    fresh.title = frame.title;
+    fresh.setAttribute("sandbox", "");
+    fresh.srcdoc = FRAME_POLICY + FRAME_STYLE + html;
+
+    frame.replaceWith(fresh);
+    frame = fresh;
     viewer.hidden = false;
   };
 
