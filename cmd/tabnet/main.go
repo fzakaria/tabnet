@@ -1,7 +1,5 @@
-// Command tabnet is the gate: the one program a tabnet network runs.
-//
-// It serves the page, signs visitors in, runs headscale as its child for
-// the coordination, and relays the nodes' traffic. See internal/gate.
+// Command tabnet runs the tabnet server ("the gate"): static web UI, auth,
+// embedded DERP relay, and a supervised headscale child process.
 package main
 
 import (
@@ -28,62 +26,48 @@ import (
 	"github.com/fzakaria/tabnet/web"
 )
 
-// version and build are set by the linker (nix/package.nix): tabnet's
-// own version, and the path of the build in the Nix store, which the
-// page shows at its foot. A plain `go build` has neither.
+// version and build are injected via -ldflags in nix/package.nix.
 var (
 	version = "dev"
 	build   = ""
 )
 
 const (
-	// sessionKeyFile holds the key sessions are signed with, under the
-	// data directory, so that a restart signs nobody out.
+	// sessionKeyFile stores the HMAC key for session cookies under dataDir
+	// so restarts don't invalidate active sessions.
 	sessionKeyFile = "session.key"
 
-	// sessionKeyBytes is the key's length.
 	sessionKeyBytes = 32
+	keyFileMode     = 0o600
 
-	// keyFileMode keeps the key from other users.
-	keyFileMode = 0o600
-
-	// verifyPath is where the coordination server says whether a node is
-	// one of the network's. The relay asks it about every connection.
+	// verifyPath is headscale's DERP client verification endpoint.
 	verifyPath = "/verify"
 
-	// nodeFile is the node as it is embedded, and nodePath is where the
-	// page fetches it.
+	// Embedded Wasm binary filename and public URL path.
 	nodeFile = "node.wasm.gz"
 	nodePath = "/node.wasm"
 
-	// goSourceSuffix marks the one embedded file that is not the site's.
+	// Excluded from static serving (web/embed.go sits in the embedded FS).
 	goSourceSuffix = ".go"
 
-	// doorSeparator is between the kinds of door in the --door setting.
 	doorSeparator = ","
 
-	// headerTimeout bounds how long a client may take to send a
-	// request's headers.
 	headerTimeout = 10 * time.Second
-
-	// shutdownGrace is how long open requests have to finish when the
-	// gate stops.
 	shutdownGrace = 5 * time.Second
 
-	// The environment variables the GitHub door reads its OAuth app from.
 	githubClientIDEnv     = "GITHUB_CLIENT_ID"
 	githubClientSecretEnv = "GITHUB_CLIENT_SECRET"
 )
 
 func main() {
-	listen := flag.String("listen", "127.0.0.1:8080", "the address to serve on")
-	publicURL := flag.String("public-url", "http://localhost:8080", "the address browsers reach the gate at")
-	dataDir := flag.String("data", "data", "where the gate and headscale keep their state")
-	headscaleBinary := flag.String("headscale", "headscale", "the headscale program")
-	doorKinds := flag.String("door", gate.DoorDev, "how visitors sign in: dev, exe or github, or several with commas between")
-	maxNodes := flag.Int("max-nodes", 200, "the most tabs on the network at once")
-	maxNodesPerUser := flag.Int("max-nodes-per-user", 4, "the most tabs of one visitor at once")
-	showVersion := flag.Bool("version", false, "print the version and exit")
+	listen := flag.String("listen", "127.0.0.1:8080", "listen address")
+	publicURL := flag.String("public-url", "http://localhost:8080", "public URL browsers use to reach tabnet")
+	dataDir := flag.String("data", "data", "state directory for tabnet and headscale")
+	headscaleBinary := flag.String("headscale", "headscale", "path to headscale binary")
+	doorKinds := flag.String("door", gate.DoorDev, "comma-separated auth doors: dev, exe, github")
+	maxNodes := flag.Int("max-nodes", 200, "max concurrent online tabs across the network")
+	maxNodesPerUser := flag.Int("max-nodes-per-user", 4, "max concurrent online tabs per user")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
 	if *showVersion {
@@ -104,7 +88,6 @@ func main() {
 	}
 }
 
-// options are the command line's settings.
 type options struct {
 	listen          string
 	publicURL       string
@@ -115,7 +98,7 @@ type options struct {
 	maxNodesPerUser int
 }
 
-// run serves the gate until a signal arrives or headscale exits.
+// run starts tabnet and serves until interrupted or headscale exits.
 func run(opts options) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -132,9 +115,7 @@ func run(opts options) error {
 		ReadHeaderTimeout: headerTimeout,
 	}
 
-	// Serve until told to stop, or until headscale is gone: a gate
-	// without a coordination server lets nobody in, and whatever runs the
-	// gate should start both again.
+	// Exit if headscale dies so the supervisor (e.g. systemd) restarts both together.
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
 	log.Printf("tabnet %s: serving %s on %s, door %q", version, opts.publicURL, opts.listen, opts.doorKinds)
@@ -152,26 +133,18 @@ func run(opts options) error {
 	return server.Shutdown(shutdownCtx)
 }
 
-// network is a started gate: its handler, and what the handler runs on.
 type network struct {
-	// handler serves everything the gate serves.
-	handler http.Handler
-
-	// coordinator is the headscale the gate started.
+	handler     http.Handler
 	coordinator *headscale.Server
-
-	// relay carries the nodes' traffic.
-	relay *relay.Relay
+	relay       *relay.Relay
 }
 
-// close stops the relay and headscale.
 func (n *network) close() {
 	n.relay.Close()
 	n.coordinator.Close()
 }
 
-// start brings up headscale and the relay, and makes the gate's handler
-// over them. The caller serves the handler at opts.publicURL.
+// start launches headscale and the DERP relay, then wires up the gate handler.
 func start(ctx context.Context, opts options) (*network, error) {
 	dataDir, err := filepath.Abs(opts.dataDir)
 	if err != nil {
@@ -188,7 +161,6 @@ func start(ctx context.Context, opts options) (*network, error) {
 		return nil, err
 	}
 
-	// The coordination server.
 	coordinator, err := headscale.Start(ctx, headscale.Config{
 		Binary:    opts.headscaleBinary,
 		PublicURL: opts.publicURL,
@@ -211,7 +183,6 @@ func start(ctx context.Context, opts options) (*network, error) {
 		return nil, err
 	}
 
-	// The relay, which asks the coordination server about each node.
 	relayServer := relay.New(coordinator.URL+verifyPath, log.Printf)
 
 	handler, err := gate.New(gate.Config{
@@ -235,8 +206,8 @@ func start(ctx context.Context, opts options) (*network, error) {
 	return &network{handler: handler, coordinator: coordinator, relay: relayServer}, nil
 }
 
-// newDoors makes the gate's doors from the --door setting: one kind, or
-// several with commas between, which the page offers in that order.
+// newDoors parses the comma-separated --door flag into Door implementations,
+// preserving order.
 func newDoors(setting, publicURL string) ([]gate.Door, error) {
 	var doors []gate.Door
 
@@ -251,7 +222,6 @@ func newDoors(setting, publicURL string) ([]gate.Door, error) {
 	return doors, nil
 }
 
-// newDoor is the door of a kind.
 func newDoor(kind, publicURL string) (gate.Door, error) {
 	switch kind {
 	case gate.DoorDev:
@@ -264,7 +234,7 @@ func newDoor(kind, publicURL string) (gate.Door, error) {
 		clientID := os.Getenv(githubClientIDEnv)
 		clientSecret := os.Getenv(githubClientSecretEnv)
 		if clientID == "" || clientSecret == "" {
-			return nil, fmt.Errorf("the github door needs %s and %s", githubClientIDEnv, githubClientSecretEnv)
+			return nil, fmt.Errorf("github door requires %s and %s", githubClientIDEnv, githubClientSecretEnv)
 		}
 		return &gate.GitHubDoor{
 			ClientID:     clientID,
@@ -276,11 +246,11 @@ func newDoor(kind, publicURL string) (gate.Door, error) {
 		}, nil
 	}
 
-	return nil, fmt.Errorf("no door of the kind %q", kind)
+	return nil, fmt.Errorf("unknown door %q", kind)
 }
 
-// loadSessionKey reads the key sessions are signed with, and makes one
-// the first time.
+// loadSessionKey reads the session signing key from path, generating and
+// saving a new 32-byte key on first run.
 func loadSessionKey(path string) ([]byte, error) {
 	if key, err := os.ReadFile(path); err == nil && len(key) == sessionKeyBytes {
 		return key, nil
@@ -296,19 +266,18 @@ func loadSessionKey(path string) ([]byte, error) {
 	return key, nil
 }
 
-// siteFiles serves the embedded site. The node is embedded compressed
-// and served that way: every browser that can run it takes gzip.
+// siteFiles serves embedded static assets, returning node.wasm pre-compressed
+// with gzip.
 func siteFiles() (http.Handler, error) {
 	node, err := fs.ReadFile(web.Files, nodeFile)
 	if err != nil {
-		return nil, fmt.Errorf("this build has no node in it (%s): %w", nodeFile, err)
+		return nil, fmt.Errorf("missing embedded wasm node (%s): %w", nodeFile, err)
 	}
 
 	static := http.FileServerFS(web.Files)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The files change with the build and with nothing else, and the
-		// page is small, so the browser asks each time.
+		// Revalidate on each load since assets only change across builds.
 		w.Header().Set("Cache-Control", "no-cache")
 
 		switch {

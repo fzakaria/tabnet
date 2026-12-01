@@ -1,9 +1,9 @@
-// Package node is one member of the network: it joins with a key from
-// the gate, serves requests from other members, makes requests to them,
-// and says who each one is.
+// Package node wraps tsnet for a single tabnet member: joining with a preauth
+// key, serving authenticated peer HTTP requests, fetching from peers, and
+// watching peer status.
 //
-// The package builds for a browser (GOOS=js), where cmd/node wraps it
-// for the page, and for an ordinary machine, where the tests run it.
+// Compiles both for WebAssembly (GOOS=js, wrapped by cmd/node) and native Go
+// for integration tests.
 package node
 
 import (
@@ -23,102 +23,68 @@ import (
 )
 
 const (
-	// ServicePort is the one port every member serves on. The network
-	// carries the request encrypted, so the port is plain HTTP.
+	// ServicePort is the HTTP port every node listens on inside WireGuard.
 	ServicePort = 80
 
-	// statusInterval is how often Watch asks the node for its view of the
-	// network.
+	// Polling interval for Watch.
 	statusInterval = 2 * time.Second
 
-	// headerTimeout bounds how long a peer may take to send a request's
-	// headers.
 	headerTimeout = 10 * time.Second
 )
 
-// Config is what a node needs to join.
+// Config configures a node joining the tailnet.
 type Config struct {
-	// ControlURL is the gate's address, which is also the coordination
-	// server's.
 	ControlURL string
+	AuthKey    string
+	Hostname   string
 
-	// AuthKey is the single-use key the gate gave after a sign-in.
-	AuthKey string
-
-	// Hostname is the name the node asks for. The coordination server may
-	// add a suffix to keep names unique.
-	Hostname string
-
-	// Dir is a directory tsnet insists on, although the node keeps its
-	// state in memory and writes nothing there.
+	// Dir is required by tsnet on startup even though state is kept in memory.
 	Dir string
 
-	// Logf receives the node's own logging. Nil discards it.
+	// Logf receives tsnet logs; nil discards output.
 	Logf func(format string, args ...any)
 }
 
-// Identity is who a request came from, as the network reports it. The
-// peer cannot choose any of these fields.
+// Identity is the peer identity reported by Tailscale WhoIs for an incoming request.
 type Identity struct {
-	// Login is the name the peer signed in with at the gate.
 	Login string `json:"login"`
+	Name  string `json:"name"`
+	Node  string `json:"node"`
 
-	// Name is the display name of that sign-in, which may be empty.
-	Name string `json:"name"`
-
-	// Node is the name of the peer's node.
-	Node string `json:"node"`
-
-	// Addr is the peer's address on the network, without a port: the
-	// same address the peer is listed under among the members.
+	// Addr is the peer's bare tailnet IP (without port), matching Peer.Addr.
 	Addr string `json:"addr"`
 }
 
-// Peer is one member of the network as this node sees it.
+// Peer describes a single node in the tailnet.
 type Peer struct {
-	// Node is the member's node name, without the network's domain.
-	Node string `json:"node"`
-
-	// Login is the name the member signed in with.
-	Login string `json:"login"`
-
-	// Addr is the member's IPv4 address on the network.
-	Addr string `json:"addr"`
-
-	// Online says whether the coordination server has a connection from
-	// the member.
-	Online bool `json:"online"`
+	Node   string `json:"node"`
+	Login  string `json:"login"`
+	Addr   string `json:"addr"`
+	Online bool   `json:"online"`
 }
 
-// Status is the node's view of the network.
+// Status is a snapshot of the local node and its peers.
 type Status struct {
-	// State is the node's own state: "Starting", "Running" and so on.
 	State string `json:"state"`
-
-	// Self is this node.
-	Self Peer `json:"self"`
-
-	// Peers are the other members, sorted by login and then node.
+	Self  Peer   `json:"self"`
 	Peers []Peer `json:"peers"`
 }
 
-// Handler answers one request from a peer.
+// Handler handles an authenticated peer HTTP request.
 type Handler func(w http.ResponseWriter, r *http.Request, from Identity)
 
-// Node is a member of the network.
+// Node is a running ephemeral tsnet node.
 type Node struct {
 	server *tsnet.Server
 	client *local.Client
 }
 
-// Start joins the network and returns once the node is running.
+// Start joins the tailnet and blocks until the node is up.
 func Start(ctx context.Context, cfg Config) (*Node, error) {
 	if cfg.ControlURL == "" || cfg.AuthKey == "" {
 		return nil, errors.New("node: ControlURL and AuthKey are required")
 	}
 
-	// The node is ephemeral and its key lives in memory: closing the tab
-	// is leaving the network, and the next visit is a new node.
 	server := &tsnet.Server{
 		ControlURL: cfg.ControlURL,
 		AuthKey:    cfg.AuthKey,
@@ -144,9 +110,9 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 	return &Node{server: server, client: client}, nil
 }
 
-// Serve answers peers' requests on ServicePort until the node closes.
-// Each request is handed over with the identity of its sender; a request
-// whose sender the network cannot name is refused.
+// Serve listens on ServicePort inside the tailnet, resolves each caller via
+// WhoIs, and dispatches to handler. Requests with no valid WhoIs identity are
+// rejected with 403.
 func (n *Node) Serve(handler Handler) error {
 	listener, err := n.server.Listen("tcp", fmt.Sprintf(":%d", ServicePort))
 	if err != nil {
@@ -158,7 +124,7 @@ func (n *Node) Serve(handler Handler) error {
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			from, err := n.WhoIs(r.Context(), r.RemoteAddr)
 			if err != nil {
-				http.Error(w, "the network does not know you", http.StatusForbidden)
+				http.Error(w, "unknown peer", http.StatusForbidden)
 				return
 			}
 
@@ -173,19 +139,17 @@ func (n *Node) Serve(handler Handler) error {
 	return err
 }
 
-// WhoIs names the member behind an address of the network.
+// WhoIs looks up the tailnet identity for remoteAddr.
 func (n *Node) WhoIs(ctx context.Context, remoteAddr string) (Identity, error) {
 	who, err := n.client.WhoIs(ctx, remoteAddr)
 	if err != nil {
 		return Identity{}, err
 	}
 	if who.UserProfile == nil || who.Node == nil {
-		return Identity{}, errors.New("node: whois has no user")
+		return Identity{}, errors.New("node: whois missing user profile")
 	}
 
-	// The address without the port a request happened to leave from, so
-	// that the address is the one the peer is listed under and the one
-	// to answer the peer at.
+	// Strip the ephemeral source port so Addr matches Peer.Addr.
 	addr := remoteAddr
 	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
 		addr = host
@@ -199,12 +163,12 @@ func (n *Node) WhoIs(ctx context.Context, remoteAddr string) (Identity, error) {
 	}, nil
 }
 
-// Client makes requests to peers, by their address on the network.
+// Client returns an HTTP client that dials peers over WireGuard.
 func (n *Node) Client() *http.Client {
 	return n.server.HTTPClient()
 }
 
-// Status is the node's current view of the network.
+// Status returns the current node and sorted peer list.
 func (n *Node) Status(ctx context.Context) (Status, error) {
 	st, err := n.client.Status(ctx)
 	if err != nil {
@@ -230,8 +194,7 @@ func (n *Node) Status(ctx context.Context) (Status, error) {
 	return status, nil
 }
 
-// Watch calls fn with the status now, and again each time the status is
-// seen to have changed, until ctx is done.
+// Watch polls Status and invokes fn immediately and whenever it changes.
 func (n *Node) Watch(ctx context.Context, fn func(Status)) {
 	ticker := time.NewTicker(statusInterval)
 	defer ticker.Stop()
@@ -240,8 +203,6 @@ func (n *Node) Watch(ctx context.Context, fn func(Status)) {
 	for {
 		status, err := n.Status(ctx)
 		if err == nil {
-			// The status is small, so its printed form is the cheapest
-			// way to tell two of them apart.
 			printed := fmt.Sprintf("%+v", status)
 			if printed != last {
 				last = printed
@@ -257,12 +218,11 @@ func (n *Node) Watch(ctx context.Context, fn func(Status)) {
 	}
 }
 
-// Close leaves the network.
+// Close shuts down the tsnet server and disconnects from the tailnet.
 func (n *Node) Close() error {
 	return n.server.Close()
 }
 
-// peerOf is one member of a tailscale status as a Peer.
 func peerOf(st *ipnstate.Status, ps *ipnstate.PeerStatus) Peer {
 	peer := Peer{
 		Node:   shortName(ps.DNSName),
@@ -276,8 +236,7 @@ func peerOf(st *ipnstate.Status, ps *ipnstate.PeerStatus) Peer {
 		peer.Login = profile.LoginName
 	}
 
-	// The first IPv4 address is the one the pages use: every member has
-	// one, and it is the form WhoIs is asked about.
+	// Prefer the tailnet IPv4 address for consistency with WhoIs lookups.
 	for _, ip := range ps.TailscaleIPs {
 		if ip.Is4() {
 			peer.Addr = ip.String()
@@ -288,8 +247,7 @@ func peerOf(st *ipnstate.Status, ps *ipnstate.PeerStatus) Peer {
 	return peer
 }
 
-// shortName is a node's name without the network's domain: "alice" of
-// "alice.tabnet.internal.".
+// shortName strips the domain suffix from a MagicDNS name ("alice.tabnet.internal." -> "alice").
 func shortName(dnsName string) string {
 	name, _, _ := strings.Cut(dnsName, ".")
 	return name

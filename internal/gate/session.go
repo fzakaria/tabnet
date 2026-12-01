@@ -11,54 +11,33 @@ import (
 )
 
 const (
-	// sessionCookie is the name of the cookie that holds a session.
-	sessionCookie = "tabnet_session"
-
-	// sessionSeparator is between a session's payload and its signature.
-	// The character is not in the alphabet either part is encoded in.
-	sessionSeparator = "."
-
-	// sessionLifetime is how long a sign-in lasts.
-	sessionLifetime = 7 * 24 * time.Hour
+	sessionCookie    = "tabnet_session"
+	sessionSeparator = "." // not present in RawURLEncoding
+	sessionLifetime  = 7 * 24 * time.Hour
 )
 
-// Identity is who a visitor is, as a door established it.
+// Identity holds the authenticated user's login and optional display name.
 type Identity struct {
-	// Login is the visitor's unique name at the door: a GitHub login, or
-	// an email address.
 	Login string `json:"login"`
-
-	// Name is what the visitor is called, which may be empty.
-	Name string `json:"name"`
+	Name  string `json:"name"`
 }
 
-// sessions signs and checks session cookies. A session is the identity
-// and an expiry, signed with the gate's key: the gate keeps no table of
-// who is signed in.
+// sessions issues and verifies stateless HMAC-SHA256 session cookies.
 type sessions struct {
-	// key signs the sessions. Whoever has the key can sign in as anyone.
-	key []byte
-
-	// secure marks the cookie for HTTPS only, which is every gate but a
-	// developer's own.
+	key    []byte
 	secure bool
 }
 
-// sessionPayload is what a session cookie carries.
 type sessionPayload struct {
 	Identity Identity `json:"identity"`
-
-	// Expires is in seconds since the epoch.
-	Expires int64 `json:"expires"`
+	Expires  int64    `json:"expires"` // Unix timestamp (seconds)
 }
 
-// issue signs a visitor in: it sets the session cookie for an identity.
 func (s sessions) issue(w http.ResponseWriter, identity Identity, now time.Time) {
 	expires := now.Add(sessionLifetime)
 
 	payload, err := json.Marshal(sessionPayload{Identity: identity, Expires: expires.Unix()})
 	if err != nil {
-		// An identity is two strings and always encodes.
 		panic(err)
 	}
 	encoded := base64.RawURLEncoding.EncodeToString(payload)
@@ -74,8 +53,6 @@ func (s sessions) issue(w http.ResponseWriter, identity Identity, now time.Time)
 	})
 }
 
-// read is the identity of a request's session, if the request has one
-// that the gate signed and that has not expired.
 func (s sessions) read(r *http.Request, now time.Time) (Identity, bool) {
 	cookie, err := r.Cookie(sessionCookie)
 	if err != nil {
@@ -87,7 +64,7 @@ func (s sessions) read(r *http.Request, now time.Time) (Identity, bool) {
 		return Identity{}, false
 	}
 
-	// The signature is checked before the payload is looked at.
+	// Verify signature before decoding payload.
 	if !hmac.Equal([]byte(signature), []byte(s.sign(encoded))) {
 		return Identity{}, false
 	}
@@ -107,7 +84,6 @@ func (s sessions) read(r *http.Request, now time.Time) (Identity, bool) {
 	return payload.Identity, true
 }
 
-// clear signs a visitor out.
 func (s sessions) clear(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
@@ -120,7 +96,6 @@ func (s sessions) clear(w http.ResponseWriter) {
 	})
 }
 
-// sign is the signature of an encoded payload.
 func (s sessions) sign(encoded string) string {
 	mac := hmac.New(sha256.New, s.key)
 	mac.Write([]byte(encoded))

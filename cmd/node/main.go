@@ -1,22 +1,20 @@
 //go:build js
 
-// Command node is the network member a page runs: internal/node built
-// for WebAssembly, with the handful of functions the page's scripts
-// call.
+// Command node builds internal/node for WebAssembly and exposes a small JS API.
 //
-// The program sets one global, tabnetStart(config), which returns a
-// promise of the running node:
+// It defines a single global function, tabnetStart(config), which returns a
+// Promise resolving to a running node handle:
 //
 //	const node = await tabnetStart({
 //	  controlURL, authKey, hostname,
-//	  onStatus(json) { ... },              // the network, each time it changes
-//	  async onRequest(request) { ... },    // a peer's request; returns a response
+//	  onStatus(json) { ... },              // called when node/peer state changes
+//	  async onRequest(request) { ... },    // handles incoming peer HTTP requests
 //	});
 //	const response = await node.fetch(url, { method, headers, body });
 //
-// A request is { method, path, query, headers, body, from }, where from
-// is the sender's identity as the network reports it. A response is
-// { status, headers, body }. Bodies are Uint8Arrays.
+// Requests have the shape { method, path, query, headers, body, from }, where
+// from is the sender's WhoIs identity. Responses have { status, headers, body }.
+// Bodies are Uint8Arrays.
 package main
 
 import (
@@ -37,57 +35,46 @@ import (
 )
 
 const (
-	// stateDir is the directory tsnet is told to use. The page gives the
-	// program a file system that has this one directory and nothing else
-	// (web/tabnet.js).
+	// stateDir is passed to tsnet. web/tabnet.js stubs fs.stat for this path.
 	stateDir = "/tabnet"
 
-	// maxBody is the largest request or response body a node takes from a
-	// peer. The whole body is held in the tab's memory.
+	// maxBody caps buffered request and response bodies in tab memory.
 	maxBody = 32 << 20
 
-	// fetchTimeout bounds one request to a peer, from dialing to the last
-	// byte of the body.
+	// fetchTimeout bounds a single outbound peer request.
 	fetchTimeout = 60 * time.Second
 
-	// handlerTimeout bounds how long the page's script may take to answer
-	// a peer.
+	// handlerTimeout bounds how long a JS route handler may take to respond.
 	handlerTimeout = 60 * time.Second
 
-	// plainSchemePrefix marks a gate that is served without TLS, which is
-	// the case on a developer's own machine only.
+	// plainSchemePrefix identifies a local dev server running without TLS.
 	plainSchemePrefix = "http://"
 
-	// derpPlainKnob makes the relay client dial ws:// instead of wss://.
+	// derpPlainKnob instructs Tailscale's DERP client to dial ws:// instead of wss://.
 	derpPlainKnob = "TS_DEBUG_USE_DERP_HTTP"
 )
 
 func main() {
 	js.Global().Set("tabnetStart", js.FuncOf(func(this js.Value, args []js.Value) any {
 		if len(args) != 1 {
-			return rejected(errors.New("tabnetStart takes one config object"))
+			return rejected(errors.New("tabnetStart expects one config object"))
 		}
 		return promise(func() (any, error) { return start(args[0]) })
 	}))
 
-	// The program has to stay alive for the functions above to be
-	// callable.
+	// Keep the Go runtime alive so exported JS callbacks remain callable.
 	select {}
 }
 
-// start joins the network with the page's config and returns the object
-// the page keeps.
+// start joins the tailnet using config and returns the JS node handle.
 func start(config js.Value) (any, error) {
 	controlURL := config.Get("controlURL").String()
 
-	// A gate without TLS has a relay without TLS.
 	if strings.HasPrefix(controlURL, plainSchemePrefix) {
 		envknob.Setenv(derpPlainKnob, "true")
 	}
 
-	// The node times the relay with requests Go's default client makes,
-	// to an address that leaves out the gate's port and assumes TLS.
-	// The requests are sent to the gate's own address.
+	// Rewrite DERP latency probes to match controlURL's scheme and port.
 	probes, err := node.ProbeTransport(controlURL, http.DefaultTransport)
 	if err != nil {
 		return nil, err
@@ -110,7 +97,6 @@ func start(config js.Value) (any, error) {
 		return nil, err
 	}
 
-	// Peers' requests go to the page's onRequest.
 	onRequest := config.Get("onRequest")
 	go func() {
 		err := n.Serve(func(w http.ResponseWriter, r *http.Request, from node.Identity) {
@@ -121,7 +107,6 @@ func start(config js.Value) (any, error) {
 		}
 	}()
 
-	// The network's changes go to the page's onStatus, as JSON.
 	onStatus := config.Get("onStatus")
 	go n.Watch(context.Background(), func(status node.Status) {
 		encoded, err := json.Marshal(status)
@@ -135,7 +120,7 @@ func start(config js.Value) (any, error) {
 	return map[string]any{
 		"fetch": js.FuncOf(func(this js.Value, args []js.Value) any {
 			if len(args) < 1 {
-				return rejected(errors.New("fetch takes a URL"))
+				return rejected(errors.New("fetch requires a URL"))
 			}
 			url := args[0].String()
 			init := js.Undefined()
@@ -151,12 +136,12 @@ func start(config js.Value) (any, error) {
 	}, nil
 }
 
-// serve hands one peer's request to the page and writes what the page
-// answers.
+// serve forwards an incoming peer request to the JS onRequest callback and
+// writes its response back to w.
 func serve(onRequest js.Value, w http.ResponseWriter, r *http.Request, from node.Identity) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 	if err != nil {
-		http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
 
@@ -184,11 +169,11 @@ func serve(onRequest js.Value, w http.ResponseWriter, r *http.Request, from node
 
 	response, err := await(ctx, onRequest.Invoke(request))
 	if err != nil {
-		http.Error(w, "the page failed to answer", http.StatusInternalServerError)
+		http.Error(w, "handler failed", http.StatusInternalServerError)
 		return
 	}
 
-	// Headers first, then the status, then the body.
+	// Set headers before WriteHeader.
 	if responseHeaders := response.Get("headers"); responseHeaders.Type() == js.TypeObject {
 		names := js.Global().Get("Object").Call("keys", responseHeaders)
 		for i := 0; i < names.Length(); i++ {
@@ -208,7 +193,7 @@ func serve(onRequest js.Value, w http.ResponseWriter, r *http.Request, from node
 	}
 }
 
-// fetch makes one request to a peer and returns { status, headers, body }.
+// fetch performs an HTTP request to a peer and returns { status, headers, body }.
 func fetch(client *http.Client, url string, init js.Value) (any, error) {
 	method := http.MethodGet
 	var body io.Reader
@@ -246,14 +231,13 @@ func fetch(client *http.Client, url string, init js.Value) (any, error) {
 	}
 	defer response.Body.Close()
 
-	// One byte more than the limit is read, to tell a body at the limit
-	// from one over it.
+	// Read maxBody+1 bytes to detect responses exceeding maxBody.
 	responseBody, err := io.ReadAll(io.LimitReader(response.Body, maxBody+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(responseBody) > maxBody {
-		return nil, errors.New("the peer's answer is too large")
+		return nil, errors.New("response body too large")
 	}
 
 	headers := map[string]any{}
@@ -268,8 +252,7 @@ func fetch(client *http.Client, url string, init js.Value) (any, error) {
 	}, nil
 }
 
-// promise runs fn on its own goroutine and returns a JavaScript promise
-// of its result.
+// promise runs fn in a goroutine and returns a JS Promise for its result.
 func promise(fn func() (any, error)) js.Value {
 	executor := js.FuncOf(func(this js.Value, args []js.Value) any {
 		resolve, reject := args[0], args[1]
@@ -286,12 +269,12 @@ func promise(fn func() (any, error)) js.Value {
 	return js.Global().Get("Promise").New(executor)
 }
 
-// rejected is a promise that has already failed with err.
+// rejected returns an immediately rejected JS Promise with err.
 func rejected(err error) js.Value {
 	return promise(func() (any, error) { return nil, err })
 }
 
-// await blocks until a JavaScript promise settles or ctx is done.
+// await blocks until a JS value or Promise settles, or until ctx is canceled.
 func await(ctx context.Context, value js.Value) (js.Value, error) {
 	type settled struct {
 		value js.Value
@@ -311,8 +294,7 @@ func await(ctx context.Context, value js.Value) (js.Value, error) {
 	})
 	defer onReject.Release()
 
-	// Promise.resolve takes a plain value as well as a promise, so a
-	// handler that is not async still works.
+	// Promise.resolve wraps plain values so synchronous handlers work too.
 	js.Global().Get("Promise").Call("resolve", value).Call("then", onResolve, onReject)
 
 	select {
@@ -323,14 +305,14 @@ func await(ctx context.Context, value js.Value) (js.Value, error) {
 	}
 }
 
-// bytesToJS copies bytes into a new Uint8Array.
+// bytesToJS copies a Go byte slice into a new JS Uint8Array.
 func bytesToJS(b []byte) js.Value {
 	array := js.Global().Get("Uint8Array").New(len(b))
 	js.CopyBytesToJS(array, b)
 	return array
 }
 
-// bytesFromJS copies a Uint8Array's bytes out.
+// bytesFromJS copies a JS Uint8Array into a Go byte slice.
 func bytesFromJS(array js.Value) []byte {
 	b := make([]byte, array.Get("length").Int())
 	js.CopyBytesToGo(b, array)

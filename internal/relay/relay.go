@@ -1,9 +1,9 @@
-// Package relay carries the traffic between nodes. A browser has no UDP
-// and cannot be dialed, so two tabs never connect directly: each holds a
-// WebSocket to the relay, and the relay passes their packets across.
+// Package relay wraps Tailscale's DERP server over WebSockets. Because browser
+// tabs cannot use UDP or accept inbound connections, all peer-to-peer WireGuard
+// traffic is relayed through this server.
 //
-// The packets are WireGuard's, encrypted between the two nodes. The
-// relay sees who talks to whom and how much, and none of the content.
+// Payloads remain end-to-end encrypted between peers; the relay only observes
+// node public keys and traffic volume.
 package relay
 
 import (
@@ -15,23 +15,19 @@ import (
 )
 
 const (
-	// probeSuffixes mark the paths nodes fetch to time a relay, as
-	// opposed to the path a node connects to.
 	probeSuffix   = "/probe"
 	latencySuffix = "/latency-check"
 )
 
-// Relay is a running relay server.
+// Relay is an embedded DERP relay server.
 type Relay struct {
 	server *derpserver.Server
 }
 
-// New is a relay that carries packets only for nodes verifyURL vouches
-// for: the coordination server is asked about each node that connects,
-// so the relay is of no use to anyone outside the network.
+// New creates a DERP server that validates connecting nodes against verifyURL
+// (headscale's /verify endpoint) so external clients cannot use the relay.
 func New(verifyURL string, logf func(format string, args ...any)) *Relay {
-	// The relay's key is new each time it starts. Nodes learn the key
-	// when they connect and have no copy to compare it with.
+	// Generate an ephemeral server key per startup; clients don't pin DERP keys.
 	server := derpserver.New(key.NewNode(), logf)
 	server.SetVerifyClientURL(verifyURL)
 	server.SetVerifyClientURLFailOpen(false)
@@ -39,8 +35,8 @@ func New(verifyURL string, logf func(format string, args ...any)) *Relay {
 	return &Relay{server: server}
 }
 
-// Handler serves the relay over WebSockets, which is the only way a
-// browser can reach one, and answers the timing probes.
+// Handler returns an HTTP handler serving WebSocket DERP connections and
+// /probe + /latency-check endpoints.
 func (r *Relay) Handler() http.Handler {
 	connect := derpserver.AddWebSocketSupport(r.server, derpserver.Handler(r.server))
 
@@ -55,7 +51,7 @@ func (r *Relay) Handler() http.Handler {
 	})
 }
 
-// Close disconnects every node.
+// Close shuts down the DERP server and disconnects all clients.
 func (r *Relay) Close() error {
 	return r.server.Close()
 }

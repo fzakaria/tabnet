@@ -11,31 +11,23 @@ import (
 )
 
 const (
-	// relayRegionID is the one relay region of the network. Tailscale
-	// keeps 900 and above for regions of one's own.
-	relayRegionID = 900
-
-	// relayRegionCode is the region's short name, which nodes log.
+	// Tailscale reserves DERP region IDs >= 900 for custom regions.
+	relayRegionID   = 900
 	relayRegionCode = "tabnet"
 
-	// baseDomain is the domain every node's name is under. It has to
-	// differ from the gate's own domain, and it never leaves the network.
+	// Internal MagicDNS suffix; must differ from the gate's public domain.
 	baseDomain = "tabnet.internal"
 
-	// escapePrefix goes before a login headscale would refuse. No door
-	// yields a login that begins with the prefix (Username refuses one),
-	// so an escaped name is never also someone's real name.
+	// Prefix applied to logins that headscale rejects (e.g. starting with a digit
+	// or single-character). Raw logins beginning with this prefix are rejected by
+	// Username to avoid collisions.
 	escapePrefix = "x."
 
-	// minUsernameLength is the shortest name headscale accepts.
 	minUsernameLength = 2
 
-	// defaultEphemeralTimeout is how long headscale keeps a node whose tab
-	// has gone before it deletes the node. Headscale refuses a timeout
-	// that is not more than 65 seconds.
+	// Headscale requires ephemeral inactivity_timeout > 65s.
 	defaultEphemeralTimeout = 70 * time.Second
 
-	// File names under Config.Dir.
 	configFile   = "headscale.yaml"
 	relayMapFile = "derp.yaml"
 	socketFile   = "headscale.sock"
@@ -43,52 +35,39 @@ const (
 	noiseKeyFile = "noise_private.key"
 	apiKeyFile   = "headscale.apikey"
 
-	// maxSocketPath is the longest path a Unix socket may have on the
-	// systems the gate runs on, less the terminating byte.
-	maxSocketPath = 103
-
-	// shortSocketPattern names the temporary directory the socket goes in
-	// when the data directory's path is too long for one.
+	// Conservative Unix domain socket sun_path limit (minus NUL terminator).
+	maxSocketPath      = 103
 	shortSocketPattern = "tabnet-"
 
-	// Ports a URL has when it names none.
 	httpsPort = "443"
 	httpPort  = "80"
 )
 
-// Config is how the gate runs headscale.
+// Config configures a managed headscale child process.
 type Config struct {
-	// Binary is the headscale program.
+	// Binary is the path or name of the headscale executable.
 	Binary string
 
-	// PublicURL is the address browsers reach the gate at. Nodes are told
-	// to find both the coordination server and the relay there.
+	// PublicURL is the gate's public URL (used for both control and DERP).
 	PublicURL string
 
-	// Dir is where headscale keeps its database, keys and socket.
+	// Dir holds headscale's SQLite DB, keys, config files, and socket.
 	Dir string
 
-	// ListenAddr is the loopback address headscale serves on. The gate
-	// forwards the node protocol's paths there and nothing else. Empty
-	// picks a free port.
+	// ListenAddr is the loopback address headscale binds to (random free port if empty).
 	ListenAddr string
 
-	// EphemeralTimeout is how long a node whose tab has gone stays in the
-	// network. Zero is defaultEphemeralTimeout.
+	// EphemeralTimeout overrides defaultEphemeralTimeout when non-zero.
 	EphemeralTimeout time.Duration
 
-	// Logf receives headscale's output. Nil discards it.
+	// Logf receives headscale stdout/stderr lines; nil discards output.
 	Logf func(format string, args ...any)
 
-	// socketPath is where headscale's own command reaches it. Start sets
-	// it, with socketPathFor.
 	socketPath string
 }
 
-// socketPathFor is the path of headscale's socket for a data directory:
-// in the directory when the path is short enough to be a socket's, and
-// otherwise in a temporary directory with a short name. A data directory
-// deep in a tree would else stop headscale from starting.
+// socketPathFor places headscale.sock in dir if the resulting path fits within
+// Unix socket path length limits; otherwise falls back to a short temp dir.
 func socketPathFor(dir string) (string, error) {
 	inDir := filepath.Join(dir, socketFile)
 	if len(inDir) <= maxSocketPath {
@@ -102,21 +81,19 @@ func socketPathFor(dir string) (string, error) {
 	return filepath.Join(short, socketFile), nil
 }
 
-// Username is the headscale user name of a sign-in's login. Headscale
-// wants a letter first and two characters at least, so a login that is
-// neither is escaped. A login with characters outside headscale's set is
-// an error: rewriting it could make it collide with another person's.
+// Username converts an authenticated login into a valid headscale username.
+// Headscale requires at least 2 characters starting with an ASCII letter, so
+// shorter or digit-prefixed logins are prefixed with escapePrefix. Logins with
+// unsupported characters are rejected rather than rewritten to prevent collisions.
 func Username(login string) (string, error) {
 	name := strings.ToLower(login)
 	if name == "" {
 		return "", errors.New("headscale: empty login")
 	}
 	if strings.HasPrefix(name, escapePrefix) {
-		return "", fmt.Errorf("headscale: login %q begins with the escape prefix", login)
+		return "", fmt.Errorf("headscale: login %q starts with reserved prefix %q", login, escapePrefix)
 	}
 
-	// The characters headscale allows, of which the letters here are
-	// ASCII's only.
 	atCount := 0
 	for _, char := range name {
 		switch {
@@ -125,11 +102,11 @@ func Username(login string) (string, error) {
 		case char == '@':
 			atCount++
 		default:
-			return "", fmt.Errorf("headscale: login %q has the character %q", login, char)
+			return "", fmt.Errorf("headscale: login %q contains unsupported character %q", login, char)
 		}
 	}
 	if atCount > 1 {
-		return "", fmt.Errorf("headscale: login %q has more than one @", login)
+		return "", fmt.Errorf("headscale: login %q contains multiple '@' characters", login)
 	}
 
 	startsWithLetter := name[0] >= 'a' && name[0] <= 'z'
@@ -139,9 +116,8 @@ func Username(login string) (string, error) {
 	return name, nil
 }
 
-// render is headscale's configuration file. The metrics and gRPC
-// listeners are of no use to the gate, but headscale opens both, so each
-// gets a loopback address of its own.
+// render generates headscale.yaml. Unused metrics and gRPC listeners still get
+// distinct loopback ports because headscale always binds them.
 func (c Config) render(metricsAddr, grpcAddr string) string {
 	timeout := c.EphemeralTimeout
 	if timeout == 0 {
@@ -149,7 +125,7 @@ func (c Config) render(metricsAddr, grpcAddr string) string {
 	}
 
 	lines := []string{
-		"# Written by tabnet each time it starts. Edits are lost.",
+		"# Generated by tabnet on startup. Manual edits will be overwritten.",
 		"server_url: " + c.PublicURL,
 		"listen_addr: " + c.ListenAddr,
 		"metrics_listen_addr: " + metricsAddr,
@@ -163,8 +139,7 @@ func (c Config) render(metricsAddr, grpcAddr string) string {
 		"  v4: 100.64.0.0/10",
 		"  v6: fd7a:115c:a1e0::/48",
 		"  allocation: sequential",
-		// The relay is the gate's own (internal/relay), named by the map
-		// file. Tailscale's public relays are not used.
+		// Use only the gate's embedded DERP relay; disable Tailscale's public relays.
 		"derp:",
 		"  server:",
 		"    enabled: false",
@@ -184,7 +159,7 @@ func (c Config) render(metricsAddr, grpcAddr string) string {
 		"log:",
 		"  level: info",
 		"  format: text",
-		// No policy file: every member may reach every other.
+		// Empty policy allows full mesh communication between all nodes.
 		"policy:",
 		"  mode: file",
 		`  path: ""`,
@@ -206,9 +181,8 @@ func (c Config) render(metricsAddr, grpcAddr string) string {
 	return strings.Join(lines, "\n")
 }
 
-// renderRelayMap is the relay map headscale gives every node: one
-// region, which is the gate at its public address. STUN is off because
-// the only clients are browsers, which have no UDP.
+// renderRelayMap builds a single-region DERP map pointing at publicURL.
+// STUN is disabled because browser nodes cannot use UDP.
 func renderRelayMap(publicURL string) (string, error) {
 	parsed, err := url.Parse(publicURL)
 	if err != nil {
@@ -227,12 +201,12 @@ func renderRelayMap(publicURL string) (string, error) {
 	}
 
 	lines := []string{
-		"# Written by tabnet each time it starts. Edits are lost.",
+		"# Generated by tabnet on startup. Manual edits will be overwritten.",
 		"regions:",
 		fmt.Sprintf("  %d:", relayRegionID),
 		fmt.Sprintf("    regionid: %d", relayRegionID),
 		"    regioncode: " + relayRegionCode,
-		"    regionname: tabnet's own relay",
+		"    regionname: tabnet relay",
 		"    nodes:",
 		fmt.Sprintf("      - name: %da", relayRegionID),
 		fmt.Sprintf("        regionid: %d", relayRegionID),

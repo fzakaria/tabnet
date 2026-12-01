@@ -1,6 +1,5 @@
-// Package headscale runs headscale, the coordination server, as a child
-// of the gate, and asks it for the two things a sign-in needs: a user
-// and a single-use key for one node.
+// Package headscale supervises headscale as a child process and wraps the
+// subset of its HTTP API used by tabnet (users, preauth keys, and nodes).
 package headscale
 
 import (
@@ -23,71 +22,47 @@ import (
 )
 
 const (
-	// readyTimeout is how long headscale may take to answer its health
-	// check after it is started.
-	readyTimeout = 30 * time.Second
-
-	// readyInterval is the pause between health checks while waiting.
-	readyInterval = 100 * time.Millisecond
-
-	// apiTimeout bounds one call to headscale's API.
-	apiTimeout = 10 * time.Second
-
-	// apiKeyLifetime is how long the gate's own API key is good for. The
-	// gate makes a new one when headscale stops taking the old one.
-	apiKeyLifetime = "8760h"
-
-	// stopGrace is how long headscale has to exit after it is asked to.
-	stopGrace = 5 * time.Second
-
-	// dirMode and fileMode keep headscale's keys from other users.
-	dirMode  = 0o700
-	fileMode = 0o600
-
-	// loopbackAnyPort asks the kernel for a free loopback port.
+	readyTimeout    = 30 * time.Second
+	readyInterval   = 100 * time.Millisecond
+	apiTimeout      = 10 * time.Second
+	apiKeyLifetime  = "8760h"
+	stopGrace       = 5 * time.Second
+	dirMode         = 0o700
+	fileMode        = 0o600
 	loopbackAnyPort = "127.0.0.1:0"
 
-	// API paths.
 	healthPath = "/health"
 	userPath   = "/api/v1/user"
 	keyPath    = "/api/v1/preauthkey"
 	nodePath   = "/api/v1/node"
 )
 
-// User is a headscale user: one sign-in's identity.
+// User represents a headscale user record.
 type User struct {
-	// ID is headscale's number for the user.
-	ID uint64
-
-	// Name is the user's name, as Username made it.
+	ID   uint64
 	Name string
 }
 
-// Node is one node headscale knows.
+// Node represents a node registered in headscale.
 type Node struct {
-	// User is the name of the user the node belongs to.
-	User string
-
-	// Online says whether the node has a connection to headscale now.
+	User   string
 	Online bool
 }
 
-// Server is a running headscale.
+// Server manages a running headscale child process and its REST client.
 type Server struct {
-	// URL is where headscale serves, on loopback.
+	// URL is headscale's loopback HTTP base URL.
 	URL string
 
 	config Config
 	cmd    *exec.Cmd
 	apiKey string
 	client *http.Client
-
-	// exited is closed when the process has gone, whatever the reason.
 	exited chan struct{}
 }
 
-// Start writes headscale's configuration, starts headscale, waits until
-// it answers, and makes sure the gate has an API key.
+// Start writes headscale configuration files, starts the child process, waits
+// for /health, and loads or creates an API key.
 func Start(ctx context.Context, config Config) (*Server, error) {
 	if config.Logf == nil {
 		config.Logf = func(string, ...any) {}
@@ -96,8 +71,6 @@ func Start(ctx context.Context, config Config) (*Server, error) {
 		return nil, fmt.Errorf("headscale: %w", err)
 	}
 
-	// Three loopback addresses: the one the gate forwards to, and the two
-	// headscale opens that nothing uses.
 	var err error
 	if config.ListenAddr == "" {
 		if config.ListenAddr, err = freeAddr(); err != nil {
@@ -117,7 +90,6 @@ func Start(ctx context.Context, config Config) (*Server, error) {
 		return nil, err
 	}
 
-	// The configuration and the relay map it names.
 	relayMap, err := renderRelayMap(config.PublicURL)
 	if err != nil {
 		return nil, err
@@ -139,7 +111,6 @@ func Start(ctx context.Context, config Config) (*Server, error) {
 		exited: make(chan struct{}),
 	}
 
-	// The process, with its output on the gate's log.
 	server.cmd = exec.Command(config.Binary, "serve", "--config", filepath.Join(config.Dir, configFile))
 	output, err := server.cmd.StdoutPipe()
 	if err != nil {
@@ -171,12 +142,12 @@ func Start(ctx context.Context, config Config) (*Server, error) {
 	return server, nil
 }
 
-// Exited is closed when headscale is no longer running.
+// Exited returns a channel closed when the headscale process exits.
 func (s *Server) Exited() <-chan struct{} {
 	return s.exited
 }
 
-// Close stops headscale and waits for it to go.
+// Close sends SIGINT to headscale and falls back to SIGKILL after stopGrace.
 func (s *Server) Close() {
 	s.cmd.Process.Signal(os.Interrupt)
 
@@ -188,10 +159,8 @@ func (s *Server) Close() {
 	}
 }
 
-// EnsureUser returns the user with a name, creating the user if
-// headscale has none.
+// EnsureUser returns the existing headscale user with name, or creates one.
 func (s *Server) EnsureUser(ctx context.Context, name, displayName string) (User, error) {
-	// The user as headscale already has it.
 	var listed struct {
 		Users []apiUser `json:"users"`
 	}
@@ -205,7 +174,6 @@ func (s *Server) EnsureUser(ctx context.Context, name, displayName string) (User
 		}
 	}
 
-	// Otherwise a new one.
 	var created struct {
 		User apiUser `json:"user"`
 	}
@@ -216,8 +184,7 @@ func (s *Server) EnsureUser(ctx context.Context, name, displayName string) (User
 	return created.User.user()
 }
 
-// CreateKey makes a key that registers one ephemeral node for a user,
-// and stops working after lifetime.
+// CreateKey creates a single-use, ephemeral preauth key for user.
 func (s *Server) CreateKey(ctx context.Context, user User, lifetime time.Duration) (string, error) {
 	body := map[string]any{
 		"user":       strconv.FormatUint(user.ID, 10),
@@ -235,12 +202,12 @@ func (s *Server) CreateKey(ctx context.Context, user User, lifetime time.Duratio
 		return "", err
 	}
 	if created.PreAuthKey.Key == "" {
-		return "", errors.New("headscale: no key in the answer")
+		return "", errors.New("headscale: response missing preauth key")
 	}
 	return created.PreAuthKey.Key, nil
 }
 
-// Nodes lists every node headscale knows.
+// Nodes returns all nodes registered with headscale.
 func (s *Server) Nodes(ctx context.Context) ([]Node, error) {
 	var listed struct {
 		Nodes []struct {
@@ -259,13 +226,12 @@ func (s *Server) Nodes(ctx context.Context) ([]Node, error) {
 	return nodes, nil
 }
 
-// apiUser is a user as the API prints one: the number is a string.
+// apiUser matches headscale's JSON representation where numeric IDs are strings.
 type apiUser struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 }
 
-// user is the API's user with its number parsed.
 func (u apiUser) user() (User, error) {
 	id, err := strconv.ParseUint(u.ID, 10, 64)
 	if err != nil {
@@ -274,11 +240,8 @@ func (u apiUser) user() (User, error) {
 	return User{ID: id, Name: u.Name}, nil
 }
 
-// errUnauthorized is headscale refusing the gate's API key.
-var errUnauthorized = errors.New("headscale: the API key was refused")
+var errUnauthorized = errors.New("headscale: unauthorized API key")
 
-// call makes one API request, with body as JSON if there is one, and
-// decodes the answer into result.
 func (s *Server) call(ctx context.Context, method, path string, body, result any) error {
 	var reader io.Reader
 	if body != nil {
@@ -316,7 +279,6 @@ func (s *Server) call(ctx context.Context, method, path string, body, result any
 	return json.Unmarshal(answer, result)
 }
 
-// waitReady returns once headscale answers its health check.
 func (s *Server) waitReady(ctx context.Context) error {
 	deadline := time.Now().Add(readyTimeout)
 
@@ -333,20 +295,19 @@ func (s *Server) waitReady(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-s.exited:
-			return errors.New("headscale: exited while starting")
+			return errors.New("headscale: exited during startup")
 		case <-time.After(readyInterval):
 		}
 	}
 
-	return errors.New("headscale: not ready in time")
+	return errors.New("headscale: timed out waiting for health check")
 }
 
-// loadAPIKey reads the gate's API key from the last run, and makes a new
-// one if there is none or headscale no longer takes it.
+// loadAPIKey reuses the cached API key if valid, or creates a new one via the
+// headscale CLI over its Unix socket.
 func (s *Server) loadAPIKey(ctx context.Context) error {
 	path := filepath.Join(s.config.Dir, apiKeyFile)
 
-	// The key from the last run, tried with a call that changes nothing.
 	if saved, err := os.ReadFile(path); err == nil {
 		s.apiKey = strings.TrimSpace(string(saved))
 
@@ -359,7 +320,6 @@ func (s *Server) loadAPIKey(ctx context.Context) error {
 		}
 	}
 
-	// A new key, from headscale's own command over its socket.
 	command := exec.CommandContext(ctx, s.config.Binary,
 		"apikeys", "create",
 		"--expiration", apiKeyLifetime,
@@ -369,16 +329,16 @@ func (s *Server) loadAPIKey(ctx context.Context) error {
 		return fmt.Errorf("headscale: create API key: %w", err)
 	}
 
-	// The key is the last line: headscale may print warnings before it.
+	// Headscale may print warnings before the key, so take the last non-empty line.
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
 	s.apiKey = strings.TrimSpace(lines[len(lines)-1])
 
 	return os.WriteFile(path, []byte(s.apiKey+"\n"), fileMode)
 }
 
-// freeAddr is a loopback address with a port nothing listens on. The
-// port is free when asked and could be taken before headscale opens it;
-// the gate then fails to start and is started again.
+// freeAddr reserves and releases an ephemeral loopback TCP port. There is a
+// small TOCTOU window before headscale binds it; startup fails and systemd
+// retries if another process grabs the port in between.
 func freeAddr() (string, error) {
 	listener, err := net.Listen("tcp", loopbackAnyPort)
 	if err != nil {

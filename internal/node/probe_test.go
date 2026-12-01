@@ -6,8 +6,6 @@ import (
 	"testing"
 )
 
-// recordingTransport is a transport that answers every request itself
-// and remembers the address of the last one.
 type recordingTransport struct {
 	lastURL string
 }
@@ -17,12 +15,6 @@ func (r *recordingTransport) RoundTrip(request *http.Request) (*http.Response, e
 	return httptest.NewRecorder().Result(), nil
 }
 
-// TestProbeTransport checks where the relay's probes go. Tailscale's
-// client asks https://<relay's host>/derp/probe whatever port and
-// scheme the relay has, so the transport has to send exactly those
-// requests to the control URL's own address and leave every other
-// request alone. Each case sends one request through the transport and
-// compares the address the transport underneath was asked for.
 func TestProbeTransport(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -31,31 +23,31 @@ func TestProbeTransport(t *testing.T) {
 		want       string
 	}{
 		{
-			name:       "a gate on a port without TLS",
+			name:       "http with custom port",
 			controlURL: "http://localhost:8080",
 			asked:      "https://localhost/derp/probe",
 			want:       "http://localhost:8080/derp/probe",
 		},
 		{
-			name:       "the latency check on the same gate",
+			name:       "latency check with custom port",
 			controlURL: "http://localhost:8080",
 			asked:      "https://localhost/derp/latency-check",
 			want:       "http://localhost:8080/derp/latency-check",
 		},
 		{
-			name:       "a gate on the usual HTTPS port",
+			name:       "standard https port",
 			controlURL: "https://tabnet.example",
 			asked:      "https://tabnet.example/derp/probe",
 			want:       "https://tabnet.example/derp/probe",
 		},
 		{
-			name:       "another host's relay",
+			name:       "different host untouched",
 			controlURL: "http://localhost:8080",
 			asked:      "https://relay.example/derp/probe",
 			want:       "https://relay.example/derp/probe",
 		},
 		{
-			name:       "a path that is not the relay's",
+			name:       "non-derp path untouched",
 			controlURL: "http://localhost:8080",
 			asked:      "https://localhost/api/session",
 			want:       "https://localhost/api/session",
@@ -76,10 +68,10 @@ func TestProbeTransport(t *testing.T) {
 			}
 
 			if base.lastURL != test.want {
-				t.Errorf("asked %s, the request went to %s, want %s", test.asked, base.lastURL, test.want)
+				t.Errorf("request %s routed to %s, want %s", test.asked, base.lastURL, test.want)
 			}
 			if got := request.URL.String(); got != test.asked {
-				t.Errorf("the caller's request was changed to %s", got)
+				t.Errorf("caller request mutated to %s", got)
 			}
 		})
 	}

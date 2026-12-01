@@ -22,15 +22,12 @@ import (
 )
 
 const (
-	// joinTimeout bounds how long one node may take to join in the test.
-	joinTimeout = 60 * time.Second
-
-	// greetingPath is the one path the test's serving node answers.
+	joinTimeout  = 60 * time.Second
 	greetingPath = "/greeting"
 )
 
-// signInAndJoin goes through the gate as a browser would: it signs in at
-// the dev door as a name, asks for a key, and starts a node with it.
+// signInAndJoin signs in via the dev door, requests a preauth key from
+// /api/join, and starts a node with it.
 func signInAndJoin(t *testing.T, gateURL, login string) *node.Node {
 	t.Helper()
 
@@ -40,14 +37,12 @@ func signInAndJoin(t *testing.T, gateURL, login string) *node.Node {
 	}
 	browser := &http.Client{Jar: jar}
 
-	// The dev door's form.
 	response, err := browser.PostForm(gateURL+"/door/dev", url.Values{"login": {login}})
 	if err != nil {
 		t.Fatalf("sign in as %s: %v", login, err)
 	}
 	response.Body.Close()
 
-	// The key.
 	request, err := http.NewRequest(http.MethodPost, gateURL+"/api/join", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +67,6 @@ func signInAndJoin(t *testing.T, gateURL, login string) *node.Node {
 		t.Fatalf("join as %s: %v", login, err)
 	}
 
-	// The node.
 	ctx, cancel := context.WithTimeout(context.Background(), joinTimeout)
 	defer cancel()
 
@@ -86,35 +80,27 @@ func signInAndJoin(t *testing.T, gateURL, login string) *node.Node {
 		t.Fatalf("start %s's node: %v", login, err)
 	}
 
-	// The node is not closed when the test ends. With the relay-only
-	// setting TestTwoNodes makes, tsnet's Close does not return (seen
-	// with tailscale v1.106.1: it waits on the WireGuard device). The
-	// node goes with the test's process, and headscale with the gate.
+	// Intentionally skip joined.Close(): with TS_DEBUG_ALWAYS_USE_DERP set,
+	// tsnet.Server.Close hangs waiting on WireGuard teardown (tailscale v1.106.1).
 	return joined
 }
 
-// TestTwoNodes checks the whole network with a real headscale: two
-// visitors sign in at the gate and join, one serves a greeting, and the
-// other fetches it over the gate's relay. The greeting has to name the
-// fetcher by the login they signed in with, which the fetcher never
-// sent: the serving node learned it from the network. The greeting also
-// has to give the fetcher's address as the fetcher's own node reports
-// that address, with no port, since an app answers a member at the
-// address a request came from.
+// TestTwoNodes runs an end-to-end test against a real headscale instance:
+// two users sign in and join, one serves /greeting, and the other fetches it
+// over the DERP relay. Verifies that WhoIs reports the caller's verified login
+// and bare tailnet IP (without port).
 func TestTwoNodes(t *testing.T) {
 	binary, err := exec.LookPath("headscale")
 	if err != nil {
 		t.Skip("no headscale on PATH")
 	}
 
-	// The gate has no TLS here, so the nodes are told to reach the relay
-	// without TLS, and to use the relay even though two nodes on one
-	// machine could reach each other directly: a tab never can.
+	// Use plain HTTP/WS for the local test server and force DERP to mirror
+	// browser nodes, which can't make direct UDP connections.
 	envknob.Setenv("TS_DEBUG_USE_DERP_HTTP", "true")
 	envknob.Setenv("TS_DEBUG_ALWAYS_USE_DERP", "true")
 
-	// The gate's address has to be known before the gate starts, since
-	// headscale is told the address.
+	// Allocate the listener first so headscale receives the actual bound port.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -143,7 +129,6 @@ func TestTwoNodes(t *testing.T) {
 	alice := signInAndJoin(t, gateURL, "alice")
 	bob := signInAndJoin(t, gateURL, "bob")
 
-	// Alice serves a greeting to whoever the network says is asking.
 	go alice.Serve(func(w http.ResponseWriter, r *http.Request, from node.Identity) {
 		if r.URL.Path != greetingPath {
 			http.NotFound(w, r)
@@ -152,7 +137,7 @@ func TestTwoNodes(t *testing.T) {
 		fmt.Fprintf(w, "hello %s at %s", from.Login, from.Addr)
 	})
 
-	// Bob finds Alice among his peers.
+	// Wait until Bob sees Alice in his peer list.
 	var aliceAddr string
 	deadline := time.Now().Add(joinTimeout)
 	for aliceAddr == "" && time.Now().Before(deadline) {
@@ -179,7 +164,6 @@ func TestTwoNodes(t *testing.T) {
 	}
 	want := "hello bob at " + bobStatus.Self.Addr
 
-	// Bob asks, and is greeted by name and address.
 	client := bob.Client()
 	client.Timeout = joinTimeout
 	response, err := client.Get("http://" + aliceAddr + greetingPath)
@@ -193,14 +177,10 @@ func TestTwoNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := strings.TrimSpace(string(greeting)); got != want {
-		t.Errorf("alice answered %q, want %q", got, want)
+		t.Errorf("alice returned %q, want %q", got, want)
 	}
 }
 
-// TestNewDoors checks how the --door setting becomes the gate's doors:
-// one kind or several with commas between, kept in the order given, and
-// an error for no kind, an unknown kind, or a GitHub door without its
-// OAuth app. It parses each setting and compares the kinds that result.
 func TestNewDoors(t *testing.T) {
 	const local = "http://localhost:8080"
 
@@ -210,12 +190,12 @@ func TestNewDoors(t *testing.T) {
 		clientID string
 		want     []string
 	}{
-		{"one door", "exe", "", []string{gate.DoorExe}},
-		{"two doors, in order", "github,exe", "client", []string{gate.DoorGitHub, gate.DoorExe}},
-		{"spaces around a kind", "dev , exe", "", []string{gate.DoorDev, gate.DoorExe}},
-		{"no door", "", "", nil},
-		{"an unknown kind", "exe,nope", "", nil},
-		{"github without its app", "github", "", nil},
+		{"single door", "exe", "", []string{gate.DoorExe}},
+		{"multiple doors preserve order", "github,exe", "client", []string{gate.DoorGitHub, gate.DoorExe}},
+		{"whitespace trimmed", "dev , exe", "", []string{gate.DoorDev, gate.DoorExe}},
+		{"empty setting", "", "", nil},
+		{"unknown door", "exe,nope", "", nil},
+		{"github missing env vars", "github", "", nil},
 	}
 
 	for _, test := range cases {
@@ -226,7 +206,7 @@ func TestNewDoors(t *testing.T) {
 			doors, err := newDoors(test.setting, local)
 			if test.want == nil {
 				if err == nil {
-					t.Fatalf("newDoors(%q) made %d doors, want an error", test.setting, len(doors))
+					t.Fatalf("newDoors(%q) returned %d doors, want error", test.setting, len(doors))
 				}
 				return
 			}
