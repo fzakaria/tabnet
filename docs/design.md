@@ -146,6 +146,16 @@ network.
 - The test that joins two nodes to a real headscale and fetches across
   the relay takes 5 to 11 s, most of it the two joins.
 
+On the deployment at tabnet.exe.xyz, an exe.dev machine with 2 CPUs,
+with two headless Chromium browsers on one desktop:
+
+- exe.dev's proxy carries both WebSockets, the one to headscale and the
+  one to the relay. Two tabs joined about 5 s after their pages opened.
+- A round trip between the two tabs took 81 ms.
+- A 2 MB file went from one tab to the other in about 7 s.
+- The gate and headscale together held 28 MB of memory with nobody
+  joined.
+
 How many tabs one gate holds has not been measured.
 
 ## What is wrong with it
@@ -176,7 +186,7 @@ How many tabs one gate holds has not been measured.
 - **Closing a node hangs** when the node is set to use the relay only,
   outside a browser (tailscale v1.106.1). The test leaves its nodes
   open for that reason. In a browser, closing the tab is the close.
-- **It has run on one machine.** The gate has not been deployed, the
-  `exe` door has not met exe.dev's proxy, and the `github` door has
-  only met a fake GitHub in its test. Whether exe.dev's proxy carries
-  the two WebSockets is the first thing a deployment will find out.
+- **Two of the doors have not met the real thing.** The `exe` door has
+  not been used with a sign-in through exe.dev's proxy: the check of
+  the deployment below signed its two tabs in with sessions made on the
+  machine. The `github` door has only met a fake GitHub in its test.

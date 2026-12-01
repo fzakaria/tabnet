@@ -18,6 +18,10 @@
 </p>
 
 <p align="center">
+  <a href="https://tabnet.exe.xyz">tabnet.exe.xyz</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/fzakaria/tabnet/actions/workflows/ci.yml"><img src="https://github.com/fzakaria/tabnet/actions/workflows/ci.yml/badge.svg?branch=main" alt="ci" /></a>
 </p>
 
