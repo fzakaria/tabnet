@@ -1,7 +1,5 @@
-# The node (cmd/node) for the browser: Tailscale's client compiled to
-# WebAssembly, compressed, beside the loader of the Go that compiled it.
-#
-# tools/build-node.sh makes the same two files for a checkout.
+# Build cmd/node for WebAssembly (node.wasm.gz + matching wasm_exec.js).
+# tools/build-node.sh performs the same build for non-Nix checkouts.
 { pkgs }:
 let
   go = import ./go.nix;
@@ -15,9 +13,7 @@ pkgs.buildGoModule {
 
   env.CGO_ENABLED = 0;
 
-  # buildGoModule builds for the machine it runs on, so the build for the
-  # browser is spelled out. ts_omit_logtail keeps the node from sending
-  # its log to Tailscale.
+  # Cross-compile to js/wasm with logtail omitted.
   buildPhase = ''
     runHook preBuild
     GOOS=js GOARCH=wasm go build \
@@ -27,8 +23,7 @@ pkgs.buildGoModule {
     runHook postBuild
   '';
 
-  # There is nothing to run: the node's logic is internal/node, whose
-  # tests the gate's package runs.
+  # Core node logic lives in internal/node and is tested in the tabnet package.
   doCheck = false;
 
   installPhase = ''
@@ -40,7 +35,7 @@ pkgs.buildGoModule {
   '';
 
   meta = {
-    description = "A tabnet node for the browser: Tailscale's client as WebAssembly";
+    description = "WebAssembly Tailscale node for tabnet";
     homepage = "https://github.com/fzakaria/tabnet";
     license = lib.licenses.mit;
   };

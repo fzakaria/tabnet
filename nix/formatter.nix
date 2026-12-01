@@ -1,7 +1,4 @@
-# `nix fmt`. The tree wrapper, matching trynix and seenix: one formatting
-# step covers every language in the tree. gofmt for the gate and the node, prettier
-# for the site's pages, and for markdown at the width the docs are
-# written to.
+# `nix fmt`: tree-wide formatter (nixfmt, gofmt, and prettier for web/markdown).
 { pkgs }:
 pkgs.nixfmt-tree.override {
   runtimeInputs = [
@@ -27,9 +24,7 @@ pkgs.nixfmt-tree.override {
         "*.css"
       ];
     };
-    # proseWrap stays at its default of preserving the author's line
-    # breaks: these files are hand-wrapped prose, and reflowing would make
-    # every future diff a whole-file diff.
+    # Keep default proseWrap=preserve so hand-wrapped markdown doesn't reflow on every edit.
     formatter.prettier-markdown = {
       command = "prettier";
       options = [

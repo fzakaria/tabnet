@@ -1,9 +1,8 @@
-# `nix run .#deploy -- <ssh host> <public address>`: copy the bundle to
-# a machine and run the machine's own setup with it.
+# `nix run .#deploy -- <ssh host> <public url>`: rsync the bundle to /opt/tabnet
+# and run deploy/setup.sh.
 #
-# DOOR, MAX_NODES and MAX_NODES_PER_USER in the environment are passed
-# on to deploy/setup.sh, which says what each is. A setting that is not
-# named stays as the machine last had it.
+# Optional env vars (DOOR, MAX_NODES, MAX_NODES_PER_USER) are forwarded to
+# setup.sh; unset variables keep their existing values on the host.
 { pkgs, bundle }:
 pkgs.writeShellApplication {
   name = "tabnet-deploy";
@@ -13,20 +12,17 @@ pkgs.writeShellApplication {
   ];
   text = ''
     if [ "$#" -ne 2 ]; then
-      echo "usage: deploy <ssh host> <public address>" >&2
+      echo "usage: deploy <ssh host> <public url>" >&2
       exit 2
     fi
     host=$1
     address=$2
 
-    # Files are compared by their bytes: everything in the store has the
-    # same date, so a rebuilt binary of the same size would otherwise
-    # pass for the old one.
+    # Compare by checksum because Nix store paths all have mtime 1970-01-01.
     rsync --archive --checksum --delete --chmod=u+w --rsync-path="sudo rsync" \
       ${bundle}/ "$host":/opt/tabnet/
 
-    # Only the settings this run names are passed on: the machine keeps
-    # the rest as they were last set (deploy/setup.sh).
+    # Forward only explicitly set overrides so setup.sh preserves other values.
     settings=()
     for name in DOOR MAX_NODES MAX_NODES_PER_USER; do
       if [ -n "''${!name-}" ]; then
@@ -34,8 +30,7 @@ pkgs.writeShellApplication {
       fi
     done
 
-    # The settings are expanded here, on purpose: they are this
-    # command's own.
+    # Intentional client-side expansion of local override vars.
     # shellcheck disable=SC2029
     ssh "$host" sudo "''${settings[@]}" /opt/tabnet/deploy/setup.sh "$address"
   '';

@@ -1,6 +1,4 @@
-# The gate (cmd/tabnet) as one static file: the page, its scripts and
-# the node are embedded, and the binary links against nothing, so the
-# file runs on whatever Linux the network's machine has.
+# Static tabnet server binary with embedded web assets and node.wasm.gz.
 { pkgs, node }:
 let
   go = import ./go.nix;
@@ -13,7 +11,7 @@ pkgs.buildGoModule {
   src = import ./source.nix { inherit lib; };
   subPackages = [ "cmd/tabnet" ];
 
-  # The node goes where the gate embeds the site from.
+  # Stage compiled Wasm assets into web/ for go:embed.
   preBuild = ''
     cp ${node}/node.wasm.gz ${node}/wasm_exec.js web/
   '';
@@ -23,16 +21,13 @@ pkgs.buildGoModule {
     "-s"
     "-w"
     "-X main.version=${go.version}"
-
-    # The build's own path in the store, which the page shows at its
-    # foot.
     "-X main.build=${placeholder "out"}"
   ];
 
-  # The tests that join real nodes to a real network need headscale.
+  # Integration tests launch a real headscale process.
   nativeCheckInputs = [ pkgs.headscale ];
 
-  # Every package's tests, not only the command's.
+  # Run tests across all packages, not just subPackages.
   checkPhase = ''
     runHook preCheck
     go test ./...
@@ -40,7 +35,7 @@ pkgs.buildGoModule {
   '';
 
   meta = {
-    description = "A private network whose members are browser tabs";
+    description = "A private network of browser tabs";
     homepage = "https://github.com/fzakaria/tabnet";
     license = lib.licenses.mit;
     mainProgram = "tabnet";

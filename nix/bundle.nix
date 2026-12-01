@@ -1,5 +1,4 @@
-# Everything the network's machine needs, as one directory to copy
-# over: the gate, headscale, and the deployment's own files.
+# Deployable bundle directory: tabnet, static headscale binary, licenses, and deploy scripts.
 {
   pkgs,
   tabnet,
@@ -10,8 +9,7 @@ pkgs.runCommand "tabnet-bundle-${tabnet.version}" { } ''
   cp ${tabnet}/bin/tabnet $out/bin/
   cp ${headscale}/bin/headscale $out/bin/
 
-  # headscale is BSD-licensed, and so is the Tailscale code inside the
-  # gate and the node.
+  # Include headscale's BSD license alongside the bundled binary.
   cp ${pkgs.headscale.src}/LICENSE $out/licenses/headscale-LICENSE
 
   cp -r ${../deploy} $out/deploy

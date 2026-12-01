@@ -1,6 +1,5 @@
-# `nix run .#dev`: the whole network on this machine, at
-# http://localhost:8080, with the door that believes any name. Its state
-# goes in ./data.
+# `nix run .#dev`: run tabnet locally on http://localhost:8080 with the dev door
+# and state stored in ./data.
 {
   pkgs,
   tabnet,
