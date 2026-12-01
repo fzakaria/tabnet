@@ -97,7 +97,10 @@ func signInAndJoin(t *testing.T, gateURL, login string) *node.Node {
 // visitors sign in at the gate and join, one serves a greeting, and the
 // other fetches it over the gate's relay. The greeting has to name the
 // fetcher by the login they signed in with, which the fetcher never
-// sent: the serving node learned it from the network.
+// sent: the serving node learned it from the network. The greeting also
+// has to give the fetcher's address as the fetcher's own node reports
+// that address, with no port, since an app answers a member at the
+// address a request came from.
 func TestTwoNodes(t *testing.T) {
 	binary, err := exec.LookPath("headscale")
 	if err != nil {
@@ -146,7 +149,7 @@ func TestTwoNodes(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		fmt.Fprintf(w, "hello %s", from.Login)
+		fmt.Fprintf(w, "hello %s at %s", from.Login, from.Addr)
 	})
 
 	// Bob finds Alice among his peers.
@@ -170,7 +173,13 @@ func TestTwoNodes(t *testing.T) {
 		t.Fatal("bob never saw alice")
 	}
 
-	// Bob asks, and is greeted by name.
+	bobStatus, err := bob.Status(context.Background())
+	if err != nil {
+		t.Fatalf("bob's status: %v", err)
+	}
+	want := "hello bob at " + bobStatus.Self.Addr
+
+	// Bob asks, and is greeted by name and address.
 	client := bob.Client()
 	client.Timeout = joinTimeout
 	response, err := client.Get("http://" + aliceAddr + greetingPath)
@@ -183,7 +192,7 @@ func TestTwoNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(greeting)); got != "hello bob" {
-		t.Errorf("alice answered %q, want %q", got, "hello bob")
+	if got := strings.TrimSpace(string(greeting)); got != want {
+		t.Errorf("alice answered %q, want %q", got, want)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -68,7 +69,8 @@ type Identity struct {
 	// Node is the name of the peer's node.
 	Node string `json:"node"`
 
-	// Addr is the peer's address on the network.
+	// Addr is the peer's address on the network, without a port: the
+	// same address the peer is listed under among the members.
 	Addr string `json:"addr"`
 }
 
@@ -181,11 +183,19 @@ func (n *Node) WhoIs(ctx context.Context, remoteAddr string) (Identity, error) {
 		return Identity{}, errors.New("node: whois has no user")
 	}
 
+	// The address without the port a request happened to leave from, so
+	// that the address is the one the peer is listed under and the one
+	// to answer the peer at.
+	addr := remoteAddr
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		addr = host
+	}
+
 	return Identity{
 		Login: who.UserProfile.LoginName,
 		Name:  who.UserProfile.DisplayName,
 		Node:  shortName(who.Node.Name),
-		Addr:  remoteAddr,
+		Addr:  addr,
 	}, nil
 }
 
