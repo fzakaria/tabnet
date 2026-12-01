@@ -1,0 +1,9 @@
+result
+result-*
+# The node, built for the browser. `nix build` makes its own copy.
+web/node.wasm.gz
+web/wasm_exec.js
+# What the gate and headscale keep while they run.
+/data
+# What `go build ./cmd/tabnet` leaves in a checkout.
+/tabnet
