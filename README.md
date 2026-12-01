@@ -158,6 +158,10 @@ Built on [Tailscale] (`tsnet`), [headscale], and Tailscale's DERP server, all of
 which already had browser/WebAssembly support. tabnet puts them behind one
 origin with an auth front end and a small `route`/`fetch` API for browser apps.
 
+The sign-in buttons show GitHub's mark and exe.dev's pufferfish
+(`web/door-exe.png`). Both belong to their owners and are not under this
+repository's license.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
