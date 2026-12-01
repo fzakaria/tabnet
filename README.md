@@ -138,6 +138,7 @@ $ nix build          # build static tabnet binary with embedded web assets
 $ nix flake check    # run tests and build the deploy bundle
 $ nix fmt            # format Go, JS, HTML, CSS, Markdown, and Nix
 $ nix run .#icons    # regenerate PNG icons from web/mark.svg
+$ go run -tags ts_omit_logtail ./tools/load --help   # the load test in docs/design.md
 ```
 
 `nix run .#dev` enables the `dev` login form, which accepts any username and

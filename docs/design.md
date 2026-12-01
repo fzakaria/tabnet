@@ -146,13 +146,56 @@ on one desktop):
 - 2 MB file transfer via Drop: ~7 s.
 - Idle server RSS (gate + headscale, 0 tabs): 28 MB.
 
-Maximum concurrent tab capacity has not been benchmarked.
+### How many tabs
+
+`tools/load` joins nodes to a local gate in steps and samples what the gate and
+headscale use. The nodes are ordinary ones in one process, relay-only as a tab
+is. The run below was on a Ryzen 7 7840U on 2026-11-30, and its rows are in
+[load-2026-11-30.csv](load-2026-11-30.csv).
+
+| nodes | CPU for one more join | headscale RSS | gate RSS | idle, both |
+| ----- | --------------------- | ------------- | -------- | ---------- |
+| 25    | 0.36 s                | 87 MB         | 39 MB    | 0.002 core |
+| 50    | 0.45 s                | 131 MB        | 44 MB    | 0.003 core |
+| 100   | 0.68 s                | 310 MB        | 54 MB    | 0.004 core |
+| 200   | 1.86 s                | 814 MB        | 72 MB    | 0.006 core |
+| 300   | 4.10 s                | 729 MB        | 93 MB    | 0.006 core |
+| 400   | 7.04 s                | 1,556 MB      | 115 MB   | 0.008 core |
+
+- **A join costs CPU that grows with the square of the network.** The six rows
+  fit `0.29 s + 0.042 ms × nodes²` to within 12%. Headscale recomputes the map
+  for every node on every change, as its FAQ says. Nearly all of the CPU is
+  headscale's: at 400 nodes headscale had used 492 CPU seconds and the gate 15.
+- **An idle network costs almost nothing**, and a request between two nodes
+  took the same 0.5 ms at every size. Churn is what costs.
+- **Memory is not the limit** on a machine with 8 GB.
+- **A join takes 5.5 s of wall time at every size.** Most of that is a wait
+  inside Tailscale's client, not load. It was not looked into.
+
+Extrapolated from the fit, for the 2-CPU machine the site runs on. If every
+visitor stays 5 minutes, a network of N tabs sees N/300 joins a second and as
+many leaves. Two cores are full at about 190 tabs if a leave costs what a join
+does, and at about 230 if a leave is free. With 2-minute visits the numbers
+are 135 and 165, and with 10-minute visits 240 and 300. The default
+`MAX_NODES` of 200 is therefore near the edge and not a cautious guess.
+Past it, headscale's queue of maps grows faster than headscale empties it. At
+1,000 nodes the fit puts one join at 42 CPU seconds.
+
+What the extrapolation rests on, none of it measured:
+
+- that a leave costs about what a join does. The tool cannot close a node
+  (see `tsnet.Server.Close` below);
+- that the machine's cores are as fast as the desktop's;
+- that a tab keeps up. A tab's node is the same program as WebAssembly on the
+  page's one thread, and at N tabs with 5-minute visits it is sent N/150 map
+  changes a second.
 
 ## Known limitations
 
 - **O(n²) peer updates.** Headscale pushes the full peer list and every change
-  to every node. `MAX_NODES` defaults to 200 as a conservative cap. Scaling
-  further would require a coordination server with scoped peer visibility.
+  to every node. `MAX_NODES` defaults to 200, which the load test above puts
+  near what two cores hold. Scaling further would require a coordination
+  server with scoped peer visibility.
 - **Shared global identity.** Every online user sees everyone else's login (or
   email address with the `exe` door) across all apps.
 - **Node keys live in page memory.** Any XSS vulnerability would let injected
