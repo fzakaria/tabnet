@@ -37,7 +37,116 @@ export async function getSession() {
 
 // Clear the session cookie.
 export async function signOut() {
+  // The node's state goes too: the next sign-in may be as someone else.
+  forgetNode();
   await fetch("/api/sign-out", { method: "POST", headers: GUARD_HEADERS });
+}
+
+// Where the node's state is kept: the tab's session storage, which
+// survives a reload and is emptied when the tab closes. A reloaded tab
+// then comes back as the node it was, with the same address, and a closed
+// tab still leaves the network.
+//
+// Every key of the node's state starts with NODE_PREFIX and then the
+// login, so that one visitor's node is never started as another's.
+const NODE_PREFIX = "tabnet.node.";
+
+// The key under which a tab keeps its own id, and the start of the name
+// of the lock a tab holds on that id for as long as the tab is open.
+const TAB_ID_KEY = "tabnet.tab";
+const TAB_LOCK_PREFIX = "tabnet-tab-";
+
+// How often, and how many times, a tab asks for the lock on its id before
+// taking another tab to hold it. A reload asks while the page before it
+// may not have let go yet.
+const TAB_LOCK_ATTEMPTS = 10;
+const TAB_LOCK_RETRY_MS = 100;
+
+// Removes every node's state from the tab.
+function forgetNode() {
+  const keys = [];
+  for (let index = 0; index < sessionStorage.length; index++) {
+    keys.push(sessionStorage.key(index));
+  }
+
+  for (const key of keys) {
+    if (key.startsWith(NODE_PREFIX)) {
+      sessionStorage.removeItem(key);
+    }
+  }
+}
+
+// The storage the node is given for a login's state: get, set and remove
+// over the tab's session storage (cmd/node's pageStorage).
+function nodeStorage(login) {
+  const prefix = `${NODE_PREFIX}${login}.`;
+
+  return {
+    get: (key) => sessionStorage.getItem(prefix + key),
+    set: (key, value) => sessionStorage.setItem(prefix + key, value),
+    remove: (key) => sessionStorage.removeItem(prefix + key),
+  };
+}
+
+// Whether the tab has a node's state for a login.
+function hasNode(login) {
+  const prefix = `${NODE_PREFIX}${login}.`;
+
+  for (let index = 0; index < sessionStorage.length; index++) {
+    if (sessionStorage.key(index).startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Asks once for the lock on a tab id, and keeps the lock until the tab
+// goes if it is given. Resolves to whether it was given.
+function lockTab(id) {
+  return new Promise((resolve) => {
+    navigator.locks.request(TAB_LOCK_PREFIX + id, { ifAvailable: true }, (lock) => {
+      resolve(lock !== null);
+      if (lock === null) {
+        return undefined;
+      }
+
+      // A lock is held for as long as this promise is pending, which is
+      // until the page is gone.
+      return new Promise(() => {});
+    });
+  });
+}
+
+// Makes sure the node's state in this tab is this tab's alone.
+//
+// "Duplicate tab" copies session storage, the node's state with it, and
+// two tabs running one node would take each other's place on the network
+// in turn. Each tab holds a lock named after an id it keeps in session
+// storage. A tab that finds its id locked by another tab is a copy, so it
+// forgets the copied state and joins as a new node.
+async function claimTab() {
+  // Without locks a copy cannot be told from a reload. The state is kept:
+  // reloads are common and duplicated tabs are not.
+  if (!navigator.locks) {
+    return;
+  }
+
+  let id = sessionStorage.getItem(TAB_ID_KEY);
+  if (id) {
+    for (let attempt = 0; attempt < TAB_LOCK_ATTEMPTS; attempt++) {
+      if (await lockTab(id)) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, TAB_LOCK_RETRY_MS));
+    }
+
+    // Another tab has held the id all this time: this tab is its copy.
+    forgetNode();
+  }
+
+  id = crypto.randomUUID();
+  sessionStorage.setItem(TAB_ID_KEY, id);
+  await lockTab(id);
 }
 
 // Decode a request or response body as UTF-8 text.
@@ -179,16 +288,32 @@ export class Network extends EventTarget {
     await loadNode();
 
     progress("Joining tailnet...");
-    this.#node = await globalThis.tabnetStart({
+    await claimTab();
+    const config = {
       controlURL: key.controlURL,
       authKey: key.authKey,
       hostname: key.hostname,
+      store: nodeStorage(key.login),
       onStatus: (json) => {
         this.status = JSON.parse(json);
         this.dispatchEvent(new Event("status"));
       },
       onRequest: (request) => this.#serve(request),
-    });
+    };
+
+    // A tab that was here before starts as the node it was. If the state
+    // it kept no longer starts a node, the tab joins as a new one.
+    const wasHere = hasNode(key.login);
+    try {
+      this.#node = await globalThis.tabnetStart(config);
+    } catch (error) {
+      if (!wasHere) {
+        throw error;
+      }
+      console.warn("tabnet: the kept node did not start, joining as a new one:", error);
+      forgetNode();
+      this.#node = await globalThis.tabnetStart(config);
+    }
   }
 
   // Currently online peer tabs.

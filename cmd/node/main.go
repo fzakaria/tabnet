@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"tailscale.com/envknob"
+	"tailscale.com/ipn"
 
 	"github.com/fzakaria/tabnet/internal/node"
 )
@@ -66,6 +67,26 @@ func main() {
 	select {}
 }
 
+// pageStorage is the page's storage for the node's state: a JavaScript
+// object with get, set and remove, over the tab's session storage
+// (web/tabnet.js).
+type pageStorage struct {
+	object js.Value
+}
+
+func (p pageStorage) Get(key string) (string, bool) {
+	// The page answers null for a key that is not there.
+	value := p.object.Call("get", key)
+	if value.Type() != js.TypeString {
+		return "", false
+	}
+	return value.String(), true
+}
+
+func (p pageStorage) Set(key, value string) { p.object.Call("set", key, value) }
+
+func (p pageStorage) Remove(key string) { p.object.Call("remove", key) }
+
 // start joins the tailnet using config and returns the JS node handle.
 func start(config js.Value) (any, error) {
 	controlURL := config.Get("controlURL").String()
@@ -86,11 +107,20 @@ func start(config js.Value) (any, error) {
 		logf = func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 	}
 
+	// The page may give the node somewhere to keep its state, so that a
+	// reload of the tab comes back as the same node. Without it every
+	// start is a new node.
+	var store ipn.StateStore
+	if storage := config.Get("store"); storage.Type() == js.TypeObject {
+		store = node.NewStore(pageStorage{storage})
+	}
+
 	n, err := node.Start(context.Background(), node.Config{
 		ControlURL: controlURL,
 		AuthKey:    config.Get("authKey").String(),
 		Hostname:   config.Get("hostname").String(),
 		Dir:        stateDir,
+		Store:      store,
 		Logf:       logf,
 	})
 	if err != nil {

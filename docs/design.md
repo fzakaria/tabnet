@@ -64,8 +64,8 @@ The page passes that key to the WebAssembly node (`web/tabnet.js`, `cmd/node`).
 Tailscale's `tsnet` compiles to `GOOS=js GOARCH=wasm` without patches, with
 three small workarounds:
 
-- `tsnet` stats its state directory on startup even when using an in-memory
-  store. Go's default browser FS (`wasm_exec.js`) fails every call, so
+- `tsnet` stats its state directory on startup even when its state is kept
+  elsewhere. Go's default browser FS (`wasm_exec.js`) fails every call, so
   `web/tabnet.js` stubs `stat`/`lstat` for `/tabnet`.
 - The Wasm binary is built with `-tags ts_omit_logtail` so `tsnet` doesn't try
   to write log files or upload logs to Tailscale.
@@ -74,8 +74,28 @@ three small workarounds:
   errors, so `internal/node/probe.go` rewrites `/derp/` probe requests to match
   the control URL's scheme and host.
 
-Node keys are generated in tab memory and never persisted. Reloading the tab
-creates a new node with a new tailnet IP.
+### A reload is the same node
+
+Node keys are generated in the tab, and the node's state is kept in the tab's
+`sessionStorage` (`web/tabnet.js`, `internal/node/store.go`). Session storage
+survives a reload and is emptied when the tab closes, so:
+
+- a reloaded tab comes back as the node it was, with the same tailnet IP and
+  the same name, in about 2 s where a first join takes about 5;
+- a closed tab still leaves the network. Headscale removes its node about a
+  minute later, since the preauth key is for an ephemeral node;
+- a tab that comes back after its node was removed joins as a new node. The
+  gate hands every page load a fresh key for that case.
+
+The state is kept per login and cleared on sign-out. "Duplicate tab" copies
+session storage, and two tabs running one node would take each other's place
+in turn. Each tab therefore holds a Web Lock named after an id in its session
+storage, and a tab that finds its id locked by another tab forgets the copied
+state and joins as a new node.
+
+A node with kept state does not tell headscale's client that it is ephemeral.
+The client logs an ephemeral node out when the node is closed, which would
+throw the node's place away.
 
 ## Request identity
 
@@ -198,8 +218,14 @@ What the extrapolation rests on, none of it measured:
   server with scoped peer visibility.
 - **Shared global identity.** Every online user sees everyone else's login (or
   email address with the `exe` door) across all apps.
-- **Node keys live in page memory.** Any XSS vulnerability would let injected
-  script act as the signed-in node; the page's CSP is the main defense.
+- **Node keys live in the tab's session storage.** Any XSS vulnerability would
+  let injected script read them and act as the signed-in node; the page's CSP
+  is the main defense. The browser may also write session storage to disk to
+  restore a session.
+- **A reload at the tab limit can be refused.** A visitor with
+  `MAX_NODES_PER_USER` tabs open who reloads one is asked for a key like any
+  page load, and the gate may still count the reloading tab's node as online
+  and answer 429. A second reload a few seconds later gets through.
 - **All traffic is relayed.** Every byte goes through the single gate server,
   which pays the bandwidth cost and is the throughput bottleneck.
 - **No persistence.** Closing a tab drops its page, received files, and board
