@@ -355,3 +355,14 @@ footer {
   color: var(--faint);
   font-size: 0.85rem;
 }
+
+/* Who made the site and which build of the gate is serving. */
+footer .made {
+  margin: 0.5rem 0 0;
+  text-align: center;
+}
+
+footer .made code {
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}

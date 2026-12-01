@@ -104,6 +104,10 @@ type Config struct {
 	Relay   http.Handler
 	Files   http.Handler
 
+	// Build names the build the gate is, for the foot of the page, and
+	// is empty for a build that does not know.
+	Build string
+
 	// Now is the clock. Nil is the real one.
 	Now func() time.Time
 }
@@ -116,6 +120,9 @@ type sessionAnswer struct {
 	// Login and Name are the visitor's, and empty if nobody is signed in.
 	Login string `json:"login"`
 	Name  string `json:"name"`
+
+	// Build names the build the gate is, for the foot of the page.
+	Build string `json:"build"`
 }
 
 // joinAnswer is what a tab needs to become a node.
@@ -198,7 +205,7 @@ func (g *gate) identify(r *http.Request) (Identity, bool) {
 
 // handleSession tells the page who its visitor is.
 func (g *gate) handleSession(w http.ResponseWriter, r *http.Request) {
-	answer := sessionAnswer{Door: g.config.Door.Kind()}
+	answer := sessionAnswer{Door: g.config.Door.Kind(), Build: g.config.Build}
 
 	if identity, ok := g.identify(r); ok {
 		answer.Login = identity.Login

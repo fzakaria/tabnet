@@ -23,6 +23,10 @@ pkgs.buildGoModule {
     "-s"
     "-w"
     "-X main.version=${go.version}"
+
+    # The build's own path in the store, which the page shows at its
+    # foot.
+    "-X main.build=${placeholder "out"}"
   ];
 
   # The tests that join real nodes to a real network need headscale.

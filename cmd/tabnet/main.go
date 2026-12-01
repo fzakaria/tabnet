@@ -28,7 +28,9 @@ import (
 	"github.com/fzakaria/tabnet/web"
 )
 
-// version and build are set by the linker (nix/package.nix).
+// version and build are set by the linker (nix/package.nix): tabnet's
+// own version, and the path of the build in the Nix store, which the
+// page shows at its foot. A plain `go build` has neither.
 var (
 	version = "dev"
 	build   = ""
@@ -219,6 +221,7 @@ func start(ctx context.Context, opts options) (*network, error) {
 		Control:         httputil.NewSingleHostReverseProxy(coordinatorURL),
 		Relay:           relayServer.Handler(),
 		Files:           files,
+		Build:           build,
 	})
 	if err != nil {
 		relayServer.Close()

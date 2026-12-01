@@ -32,8 +32,9 @@ const HTTP_ERROR = 500;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-// Who the gate says the visitor is: { door, login, name }, with an empty
-// login when nobody is signed in.
+// Who the gate says the visitor is, and which build the gate is:
+// { door, login, name, build }, with an empty login when nobody is
+// signed in and an empty build when the gate was built outside Nix.
 export async function getSession() {
   const response = await fetch("/api/session");
   return response.json();

@@ -42,6 +42,9 @@ type fixedDoor struct{}
 
 const fixedDoorHeader = "X-Test-Login"
 
+// testBuild is the build the gate under test is told it is.
+const testBuild = "/nix/store/abc-tabnet-0.1.0"
+
 func (fixedDoor) Kind() string { return "fixed" }
 
 func (fixedDoor) Identify(r *http.Request) (Identity, bool) {
@@ -58,6 +61,7 @@ func newForTest(t *testing.T, coordinator Coordinator) http.Handler {
 
 	gate, err := New(Config{
 		PublicURL:       "https://tabnet.example",
+		Build:           testBuild,
 		Door:            fixedDoor{},
 		Coordinator:     coordinator,
 		SessionKey:      []byte("a key for the test"),
@@ -184,8 +188,9 @@ func TestNodeName(t *testing.T) {
 	}
 }
 
-// TestSessionEndpoint checks what the page learns about its visitor:
-// the door's kind either way, and the login once signed in.
+// TestSessionEndpoint checks what the page learns about its visitor and
+// about the gate: the door's kind and the gate's build either way, and
+// the login once signed in. It asks the endpoint as nobody and as alice.
 func TestSessionEndpoint(t *testing.T) {
 	handler := newForTest(t, &fakeCoordinator{})
 
@@ -203,6 +208,9 @@ func TestSessionEndpoint(t *testing.T) {
 		}
 		if answer.Door != "fixed" || answer.Login != login {
 			t.Errorf("session for %q answered %+v", login, answer)
+		}
+		if answer.Build != testBuild {
+			t.Errorf("session for %q said the build is %q, want %q", login, answer.Build, testBuild)
 		}
 	}
 }

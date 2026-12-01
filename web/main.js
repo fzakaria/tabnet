@@ -172,7 +172,20 @@ async function showNetwork(session) {
   mountBoard(network);
 }
 
+// Shows which build of the gate is serving, at the foot of the page. A
+// gate built outside Nix names no build, and the line stays hidden.
+function showBuild(build) {
+  if (!build) {
+    return;
+  }
+
+  const line = document.getElementById("build");
+  line.querySelector("code").textContent = build;
+  line.hidden = false;
+}
+
 const session = await getSession();
+showBuild(session.build);
 if (session.login) {
   showNetwork(session);
 } else {
