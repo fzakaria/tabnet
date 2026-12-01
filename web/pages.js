@@ -31,6 +31,40 @@ const FRAME_POLICY =
 const FRAME_STYLE =
   "<style>body{font:16px/1.5 system-ui,sans-serif;margin:1rem;color:#1b1f24}</style>";
 
+// What a viewer is told about a fetched page that shows less than its
+// member wrote, since the frame itself says nothing.
+const SCRIPTS_REMARK = "its scripts were not run";
+const EMPTY_REMARK = "it has nothing to show";
+
+// The elements that never show as text, and the ones that show without
+// any.
+const UNSHOWN_ELEMENTS = "script, style, template";
+const PICTURE_ELEMENTS = "img, svg, hr";
+
+// What a viewer should be told about a fetched page, as the end of the
+// line above the frame: whether scripts were left out, and whether what
+// is left shows nothing. The page is parsed apart from the document, so
+// nothing in the page runs or loads.
+function remarksOn(html) {
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const remarks = [];
+
+  if (parsed.querySelector("script")) {
+    remarks.push(SCRIPTS_REMARK);
+  }
+
+  for (const element of parsed.querySelectorAll(UNSHOWN_ELEMENTS)) {
+    element.remove();
+  }
+  const hasText = parsed.body.textContent.trim() !== "";
+  const hasPicture = parsed.body.querySelector(PICTURE_ELEMENTS) !== null;
+  if (!hasText && !hasPicture) {
+    remarks.push(EMPTY_REMARK);
+  }
+
+  return remarks.length === 0 ? "" : ` (${remarks.join("; ")})`;
+}
+
 // A name, safe to put into HTML.
 function escapeHTML(text) {
   return text
@@ -80,7 +114,8 @@ export function mountPages(network, members) {
   });
 
   document.getElementById("page-preview").addEventListener("click", () => {
-    show("your page, as you would see it", render(source.value, network.login, network.login));
+    const html = render(source.value, network.login, network.login);
+    show(`your page, as you would see it${remarksOn(html)}`, html);
   });
 
   // Picking a member fetches their page.
@@ -98,7 +133,8 @@ export function mountPages(network, members) {
         show(`${peer.login}'s page`, "<p>Their page is too long to show.</p>");
         return;
       }
-      show(`${peer.login}'s page, served from their tab`, bodyText(response));
+      const html = bodyText(response);
+      show(`${peer.login}'s page, served from their tab${remarksOn(html)}`, html);
     } catch (error) {
       show(`${peer.login}'s page`, `<p>Their tab did not answer: ${escapeHTML(error.message)}</p>`);
     }
