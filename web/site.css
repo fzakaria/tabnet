@@ -85,6 +85,14 @@ code {
   text-decoration: none;
 }
 
+/* The mark, sitting on the name's line. */
+.brand .name img {
+  width: 1.5rem;
+  height: 1.5rem;
+  vertical-align: -0.35rem;
+  margin-right: 0.2rem;
+}
+
 .brand .tagline {
   color: var(--faint);
   font-size: 0.9rem;

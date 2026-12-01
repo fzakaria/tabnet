@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- A browser tab with a small network on it: three members, each
+       joined to the other two. The filled member is the tab itself, and
+       the light at the corner is a member that is online. The green
+       behind is the site's. -->
+  <defs>
+    <linearGradient id="field" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12936a"/>
+      <stop offset="1" stop-color="#052a1f"/>
+    </linearGradient>
+    <linearGradient id="tab" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#dcf3e9"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#field)"/>
+  <g transform="translate(5.7 5.2) scale(2.19)">
+    <path d="M1.5 20.5H3a2 2 0 0 0 2-2V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v11.5a2 2 0 0 0 2 2h1.5z" fill="url(#tab)"/>
+    <path d="M12 8.9L8.5 15.3h7z" fill="none" stroke="#0b6e4f" stroke-width="1.15" stroke-linejoin="round"/>
+    <circle cx="12" cy="8.9" r="1.9" fill="#0b6e4f"/>
+    <circle cx="8.5" cy="15.3" r="1.65" fill="#ffffff" stroke="#0b6e4f" stroke-width="1.15"/>
+    <circle cx="15.5" cy="15.3" r="1.65" fill="#ffffff" stroke="#0b6e4f" stroke-width="1.15"/>
+    <circle cx="19.3" cy="4.9" r="2.5" fill="#6ee7a8" stroke="#052a1f" stroke-width="1.1"/>
+  </g>
+</svg>

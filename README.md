@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/img/mark.svg" width="64" height="64" alt="" />
+</p>
+
 <h1 align="center">tabnet</h1>
 
 <p align="center">
@@ -135,6 +139,7 @@ $ nix run .#dev      # the network on this machine, at http://localhost:8080
 $ nix build          # the gate, one static file with the site inside
 $ nix flake check    # the tests, and the bundle a deploy copies
 $ nix fmt            # before committing
+$ nix run .#icons    # the icons again, after web/mark.svg changes
 ```
 
 `nix run .#dev` has a door that believes any name, and it refuses to

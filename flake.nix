@@ -57,6 +57,9 @@
             inherit (packages) bundle;
           }
         );
+
+        # the site's icons, redrawn from web/mark.svg: `nix run .#icons`
+        icons = app (import ./nix/icons.nix { inherit pkgs; });
       };
 
       checks.${system} = {
