@@ -31,11 +31,12 @@ if [ -f "$SETTINGS" ]; then
   done
 fi
 
-# How visitors prove who they are:
+# How visitors prove who they are. One kind of door, or several with
+# commas between, which the page offers in that order: DOOR=github,exe.
 #
 #   github  GitHub's sign-in. Needs an OAuth app, whose client ID and
 #           secret go in /etc/tabnet/github.env as GITHUB_CLIENT_ID and
-#           GITHUB_CLIENT_SECRET. The app's callback address is
+#           GITHUB_CLIENT_SECRET. The app's redirect address is
 #           <public address>/door/github/callback.
 #   exe     exe.dev's own sign-in, by the headers its proxy adds. Only
 #           for a machine that nothing reaches except through exe.dev's
@@ -53,19 +54,23 @@ MAX_NODES_PER_USER=${MAX_NODES_PER_USER:-4}
 # of. On exe.dev: `ssh exe.dev share port <vm> 8000`.
 LISTEN=0.0.0.0:8000
 
-case "$DOOR" in
-  github)
-    if [ ! -f /etc/tabnet/github.env ]; then
-      echo "setup.sh: the github door needs /etc/tabnet/github.env" >&2
-      exit 1
-    fi
-    ;;
-  exe) ;;
-  *)
-    echo "setup.sh: no door of the kind '$DOOR' (github or exe)" >&2
-    exit 2
-    ;;
-esac
+# Each kind of door named has to be one there is, and to have what the
+# kind needs.
+for kind in $(echo "$DOOR" | tr ',' ' '); do
+  case "$kind" in
+    github)
+      if [ ! -f /etc/tabnet/github.env ]; then
+        echo "setup.sh: the github door needs /etc/tabnet/github.env" >&2
+        exit 1
+      fi
+      ;;
+    exe) ;;
+    *)
+      echo "setup.sh: no door of the kind '$kind' (github or exe)" >&2
+      exit 2
+      ;;
+  esac
+done
 
 mkdir -p /etc/tabnet /var/lib/tabnet
 chmod 700 /var/lib/tabnet

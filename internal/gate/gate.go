@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -84,8 +85,10 @@ type Config struct {
 	// PublicURL is the address browsers reach the gate at.
 	PublicURL string
 
-	// Door proves who a visitor is.
-	Door Door
+	// Doors are the ways a visitor may prove who they are, in the order
+	// the page offers them. There has to be one at least, and no two of
+	// one kind.
+	Doors []Door
 
 	// Coordinator is the coordination server's API.
 	Coordinator Coordinator
@@ -114,8 +117,9 @@ type Config struct {
 
 // sessionAnswer is what the page learns about its visitor.
 type sessionAnswer struct {
-	// Door is the kind of door, for the page to show the right sign-in.
-	Door string `json:"door"`
+	// Doors is the kind of each of the gate's doors, in the order the
+	// page should offer them.
+	Doors []string `json:"doors"`
 
 	// Login and Name are the visitor's, and empty if nobody is signed in.
 	Login string `json:"login"`
@@ -149,7 +153,7 @@ type gate struct {
 
 // New is the gate's handler.
 func New(config Config) (http.Handler, error) {
-	if config.Door == nil || config.Coordinator == nil {
+	if len(config.Doors) == 0 || config.Coordinator == nil {
 		return nil, errors.New("gate: a door and a coordinator are required")
 	}
 	if len(config.SessionKey) == 0 {
@@ -173,11 +177,20 @@ func New(config Config) (http.Handler, error) {
 	g.mux.HandleFunc("POST "+joinPath, g.handleJoin)
 	g.mux.HandleFunc("POST "+signOutPath, g.handleSignOut)
 
-	// The door's pages, which end in a session and a return to the page.
-	config.Door.Register(g.mux, func(w http.ResponseWriter, r *http.Request, identity Identity) {
-		g.sessions.issue(w, identity, config.Now())
-		http.Redirect(w, r, "/", http.StatusSeeOther)
-	})
+	// Each door's pages, which end in a session and a return to the
+	// page. Two doors of one kind would claim the same paths.
+	kinds := make(map[string]bool)
+	for _, door := range config.Doors {
+		if kinds[door.Kind()] {
+			return nil, fmt.Errorf("gate: two doors of the kind %q", door.Kind())
+		}
+		kinds[door.Kind()] = true
+
+		door.Register(g.mux, func(w http.ResponseWriter, r *http.Request, identity Identity) {
+			g.sessions.issue(w, identity, config.Now())
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+		})
+	}
 
 	// The coordination server and the relay. No other path of the
 	// coordination server is reachable from outside: its own API stays
@@ -194,18 +207,18 @@ func New(config Config) (http.Handler, error) {
 	return g.mux, nil
 }
 
-// identify is the visitor behind a request: the door's own answer if it
-// has one, and the session otherwise.
+// identify is the visitor behind a request: whoever the request's
+// session says, which is whoever a door signed in.
 func (g *gate) identify(r *http.Request) (Identity, bool) {
-	if identity, ok := g.config.Door.Identify(r); ok {
-		return identity, true
-	}
 	return g.sessions.read(r, g.config.Now())
 }
 
 // handleSession tells the page who its visitor is.
 func (g *gate) handleSession(w http.ResponseWriter, r *http.Request) {
-	answer := sessionAnswer{Door: g.config.Door.Kind(), Build: g.config.Build}
+	answer := sessionAnswer{Build: g.config.Build}
+	for _, door := range g.config.Doors {
+		answer.Doors = append(answer.Doors, door.Kind())
+	}
 
 	if identity, ok := g.identify(r); ok {
 		answer.Login = identity.Login

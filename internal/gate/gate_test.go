@@ -36,23 +36,69 @@ func (f *fakeCoordinator) Nodes(ctx context.Context) ([]headscale.Node, error) {
 	return f.nodes, nil
 }
 
-// fixedDoor is a door that knows one identity from a request header,
-// the way exe.dev's door does.
-type fixedDoor struct{}
+// fixedDoor is a door that believes the login in its page's query, so
+// that a test can sign in as anyone with one request.
+type fixedDoor struct {
+	// kind is the door's kind, and the last part of its page's path.
+	kind string
+}
 
-const fixedDoorHeader = "X-Test-Login"
+const (
+	// fixedDoorKind is the kind of the door most tests have.
+	fixedDoorKind = "fixed"
+
+	// fixedLoginParam is the query parameter with the login.
+	fixedLoginParam = "login"
+)
 
 // testBuild is the build the gate under test is told it is.
 const testBuild = "/nix/store/abc-tabnet-0.1.0"
 
-func (fixedDoor) Kind() string { return "fixed" }
+func (d fixedDoor) Kind() string { return d.kind }
 
-func (fixedDoor) Identify(r *http.Request) (Identity, bool) {
-	login := r.Header.Get(fixedDoorHeader)
-	return Identity{Login: login}, login != ""
+func (d fixedDoor) path() string { return "/door/" + d.kind }
+
+func (d fixedDoor) Register(mux *http.ServeMux, signedIn SignedIn) {
+	mux.HandleFunc("GET "+d.path(), func(w http.ResponseWriter, r *http.Request) {
+		// The login is marked with the door's kind, so that a test can
+		// tell which door signed a visitor in.
+		login := r.URL.Query().Get(fixedLoginParam)
+		signedIn(w, r, Identity{Login: login, Name: d.kind})
+	})
 }
 
-func (fixedDoor) Register(mux *http.ServeMux, signedIn SignedIn) {}
+// signIn goes through a fixed door as a login and returns the cookies
+// the gate answered with, which hold the session.
+func signIn(t *testing.T, handler http.Handler, door fixedDoor, login string) []*http.Cookie {
+	t.Helper()
+
+	target := door.path() + "?" + url.Values{fixedLoginParam: {login}}.Encode()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, target, nil))
+
+	if recorder.Code != http.StatusSeeOther {
+		t.Fatalf("signing in as %q at the %s door = %d", login, door.kind, recorder.Code)
+	}
+	return recorder.Result().Cookies()
+}
+
+// sessionOf asks the gate who a request with the given cookies is.
+func sessionOf(t *testing.T, handler http.Handler, cookies []*http.Cookie) sessionAnswer {
+	t.Helper()
+
+	request := httptest.NewRequest(http.MethodGet, sessionPath, nil)
+	for _, cookie := range cookies {
+		request.AddCookie(cookie)
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+
+	var answer sessionAnswer
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatalf("decode the session: %v", err)
+	}
+	return answer
+}
 
 // newForTest is a gate over a fake coordinator, with limits small
 // enough to reach.
@@ -62,7 +108,7 @@ func newForTest(t *testing.T, coordinator Coordinator) http.Handler {
 	gate, err := New(Config{
 		PublicURL:       "https://tabnet.example",
 		Build:           testBuild,
-		Door:            fixedDoor{},
+		Doors:           []Door{fixedDoor{kind: fixedDoorKind}},
 		Coordinator:     coordinator,
 		SessionKey:      []byte("a key for the test"),
 		MaxNodes:        3,
@@ -79,10 +125,14 @@ func newForTest(t *testing.T, coordinator Coordinator) http.Handler {
 
 // join posts to the join endpoint as a login (or as nobody, if login is
 // empty) and returns the answer.
-func join(handler http.Handler, login string, withGuard bool) *httptest.ResponseRecorder {
+func join(t *testing.T, handler http.Handler, login string, withGuard bool) *httptest.ResponseRecorder {
+	t.Helper()
+
 	request := httptest.NewRequest(http.MethodPost, joinPath, nil)
 	if login != "" {
-		request.Header.Set(fixedDoorHeader, login)
+		for _, cookie := range signIn(t, handler, fixedDoor{kind: fixedDoorKind}, login) {
+			request.AddCookie(cookie)
+		}
 	}
 	if withGuard {
 		request.Header.Set(guardHeader, guardValue)
@@ -100,7 +150,7 @@ func TestJoin(t *testing.T) {
 	coordinator := &fakeCoordinator{}
 	handler := newForTest(t, coordinator)
 
-	recorder := join(handler, "Alice", true)
+	recorder := join(t, handler, "Alice", true)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("join = %d: %s", recorder.Code, recorder.Body)
 	}
@@ -144,7 +194,7 @@ func TestJoinRefused(t *testing.T) {
 
 	for _, c := range cases {
 		coordinator := &fakeCoordinator{nodes: c.nodes}
-		recorder := join(newForTest(t, coordinator), c.login, c.withGuard)
+		recorder := join(t, newForTest(t, coordinator), c.login, c.withGuard)
 
 		if recorder.Code != c.want {
 			t.Errorf("%s: join = %d, want %d", c.name, recorder.Code, c.want)
@@ -161,7 +211,7 @@ func TestJoinIgnoresOfflineNodes(t *testing.T) {
 	gone := headscale.Node{User: "alice", Online: false}
 	coordinator := &fakeCoordinator{nodes: []headscale.Node{gone, gone, gone, gone}}
 
-	recorder := join(newForTest(t, coordinator), "alice", true)
+	recorder := join(t, newForTest(t, coordinator), "alice", true)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("join = %d: %s", recorder.Code, recorder.Body)
 	}
@@ -189,29 +239,73 @@ func TestNodeName(t *testing.T) {
 }
 
 // TestSessionEndpoint checks what the page learns about its visitor and
-// about the gate: the door's kind and the gate's build either way, and
+// about the gate: the doors' kinds and the gate's build either way, and
 // the login once signed in. It asks the endpoint as nobody and as alice.
 func TestSessionEndpoint(t *testing.T) {
 	handler := newForTest(t, &fakeCoordinator{})
+	door := fixedDoor{kind: fixedDoorKind}
 
 	for _, login := range []string{"", "alice"} {
-		request := httptest.NewRequest(http.MethodGet, sessionPath, nil)
+		var cookies []*http.Cookie
 		if login != "" {
-			request.Header.Set(fixedDoorHeader, login)
+			cookies = signIn(t, handler, door, login)
 		}
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, request)
+		answer := sessionOf(t, handler, cookies)
 
-		var answer sessionAnswer
-		if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		if answer.Door != "fixed" || answer.Login != login {
+		if len(answer.Doors) != 1 || answer.Doors[0] != fixedDoorKind || answer.Login != login {
 			t.Errorf("session for %q answered %+v", login, answer)
 		}
 		if answer.Build != testBuild {
 			t.Errorf("session for %q said the build is %q, want %q", login, answer.Build, testBuild)
 		}
+	}
+}
+
+// TestSeveralDoors checks a gate with more than one door: the page is
+// told every door's kind in the order the gate was given them, a visitor
+// can sign in at any of them, and a gate is refused if it has no door or
+// two doors of one kind. It builds a gate with two fixed doors and signs
+// in at each.
+func TestSeveralDoors(t *testing.T) {
+	front := fixedDoor{kind: "front"}
+	back := fixedDoor{kind: "back"}
+
+	config := Config{
+		PublicURL:   "https://tabnet.example",
+		Doors:       []Door{front, back},
+		Coordinator: &fakeCoordinator{},
+		SessionKey:  []byte("a key for the test"),
+		Control:     http.NotFoundHandler(),
+		Relay:       http.NotFoundHandler(),
+		Files:       http.NotFoundHandler(),
+	}
+	handler, err := New(config)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	answer := sessionOf(t, handler, nil)
+	if len(answer.Doors) != 2 || answer.Doors[0] != "front" || answer.Doors[1] != "back" {
+		t.Errorf("the page was told the doors are %v", answer.Doors)
+	}
+
+	// Each door signs its own visitor in. The fixed door puts its kind
+	// in the name, which says which door the session came from.
+	for _, door := range []fixedDoor{front, back} {
+		answer := sessionOf(t, handler, signIn(t, handler, door, "alice"))
+		if answer.Login != "alice" || answer.Name != door.kind {
+			t.Errorf("signing in at the %s door gave %+v", door.kind, answer)
+		}
+	}
+
+	// The gates that are refused.
+	config.Doors = nil
+	if _, err := New(config); err == nil {
+		t.Error("a gate with no door was made")
+	}
+	config.Doors = []Door{front, front}
+	if _, err := New(config); err == nil {
+		t.Error("a gate with two doors of one kind was made")
 	}
 }
 
@@ -244,21 +338,83 @@ func TestDevDoor(t *testing.T) {
 	}
 }
 
-// TestExeDoor checks the door that trusts exe.dev's proxy: the proxy's
-// two headers are the identity, and a request without them is nobody.
+// TestExeDoor checks the door that trusts exe.dev's proxy. The door has
+// two pages. The first signs in a visitor whose request has the proxy's
+// two headers, and sends anyone else to exe.dev's own sign-in with the
+// second page as the way back. The second page signs in the same way but
+// refuses a visitor without the headers, so that a proxy that never adds
+// them cannot send a browser round in a circle. An identity that is not
+// an email address is refused, since only that keeps the door's logins
+// apart from another door's. Each case is one request to the door.
 func TestExeDoor(t *testing.T) {
-	door := ExeDoor{}
+	var got Identity
+	mux := http.NewServeMux()
+	ExeDoor{}.Register(mux, func(w http.ResponseWriter, r *http.Request, identity Identity) {
+		got = identity
+		w.WriteHeader(http.StatusNoContent)
+	})
 
-	request := httptest.NewRequest(http.MethodGet, "/", nil)
-	if _, ok := door.Identify(request); ok {
-		t.Error("a request without the proxy's headers was identified")
+	cases := []struct {
+		name         string
+		path         string
+		email        string
+		wantStatus   int
+		wantLogin    string
+		wantLocation string
+	}{
+		{"start, signed in at exe.dev", exeDoorPath, "Alice@Example.com", http.StatusNoContent, "alice@example.com", ""},
+		{"start, not signed in", exeDoorPath, "", http.StatusFound, "", exeLoginPath + "?redirect=" + url.QueryEscape(exeReturnPath)},
+		{"return, signed in at exe.dev", exeReturnPath, "bob@example.com", http.StatusNoContent, "bob@example.com", ""},
+		{"return, still not signed in", exeReturnPath, "", http.StatusUnauthorized, "", ""},
+		{"an identity that is not an email address", exeDoorPath, "alice", http.StatusFound, "", exeLoginPath + "?redirect=" + url.QueryEscape(exeReturnPath)},
 	}
 
-	request.Header.Set(exeEmailHeader, "Alice@Example.com")
-	request.Header.Set(exeUserHeader, "usr1234")
-	identity, ok := door.Identify(request)
-	if !ok || identity.Login != "alice@example.com" {
-		t.Errorf("Identify = %+v, %v", identity, ok)
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			got = Identity{}
+
+			request := httptest.NewRequest(http.MethodGet, test.path, nil)
+			if test.email != "" {
+				request.Header.Set(exeEmailHeader, test.email)
+				request.Header.Set(exeUserHeader, "usr1234")
+			}
+			recorder := httptest.NewRecorder()
+			mux.ServeHTTP(recorder, request)
+
+			if recorder.Code != test.wantStatus {
+				t.Errorf("status = %d, want %d", recorder.Code, test.wantStatus)
+			}
+			if got.Login != test.wantLogin {
+				t.Errorf("signed in %q, want %q", got.Login, test.wantLogin)
+			}
+			if location := recorder.Header().Get("Location"); location != test.wantLocation {
+				t.Errorf("sent to %q, want %q", location, test.wantLocation)
+			}
+		})
+	}
+}
+
+// TestGitHubLogin checks which of the logins GitHub might report the
+// door accepts: one spelling of a real login, and nothing that could be
+// another door's email address. It gives the check each login in turn.
+func TestGitHubLogin(t *testing.T) {
+	cases := []struct {
+		reported string
+		want     string
+		accepted bool
+	}{
+		{"Octocat", "octocat", true},
+		{"a-b-1", "a-b-1", true},
+		{"", "", false},
+		{"alice@example.com", "", false},
+		{strings.Repeat("a", maxLoginLength+1), "", false},
+	}
+
+	for _, test := range cases {
+		got, ok := githubLogin(test.reported)
+		if got != test.want || ok != test.accepted {
+			t.Errorf("githubLogin(%q) = %q, %v, want %q, %v", test.reported, got, ok, test.want, test.accepted)
+		}
 	}
 }
 

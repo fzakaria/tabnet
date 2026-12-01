@@ -15,17 +15,16 @@ import (
 	"time"
 )
 
-// A Door is one way of proving who a visitor is. The gate has exactly
-// one door, and everything behind the gate trusts the door's answer.
+// A Door is one way of proving who a visitor is. A gate has one door or
+// several, and everything behind the gate trusts each door's answer.
+//
+// Two doors must never give two people the same login. The doors here
+// keep apart by the shape of their logins: the exe.dev door's is always
+// an email address, and the GitHub door's never has an @ in it.
 type Door interface {
 	// Kind names the door for the page, which shows the matching sign-in
 	// control: "dev", "exe" or "github".
 	Kind() string
-
-	// Identify says who a request is from, for a door that can tell from
-	// the request alone. Doors that sign in through a page of their own
-	// answer false, and the gate looks for a session.
-	Identify(r *http.Request) (Identity, bool)
 
 	// Register adds the door's own pages to the gate. A door calls
 	// signedIn once the visitor has proved who they are.
@@ -83,8 +82,6 @@ func NewDevDoor(publicURL string) (DevDoor, error) {
 
 func (DevDoor) Kind() string { return DoorDev }
 
-func (DevDoor) Identify(r *http.Request) (Identity, bool) { return Identity{}, false }
-
 func (DevDoor) Register(mux *http.ServeMux, signedIn SignedIn) {
 	mux.HandleFunc("POST "+devDoorPath, func(w http.ResponseWriter, r *http.Request) {
 		login := strings.TrimSpace(r.FormValue(devLoginField))
@@ -98,40 +95,83 @@ func (DevDoor) Register(mux *http.ServeMux, signedIn SignedIn) {
 }
 
 // ---------------------------------------------------------------------
-// The exe.dev door: the proxy in front of the gate has signed the
-// visitor in already.
+// The exe.dev door: the proxy in front of the gate signs the visitor in.
 // ---------------------------------------------------------------------
 
 const (
 	// exeEmailHeader and exeUserHeader are what exe.dev's proxy adds to a
-	// request from a signed-in visitor.
+	// request from a visitor who has signed in at exe.dev.
 	exeEmailHeader = "X-ExeDev-Email"
 	exeUserHeader  = "X-ExeDev-UserID"
 
-	// ExeLoginPath is exe.dev's own sign-in page, which the proxy serves
-	// on every site. The page links to it.
-	ExeLoginPath = "/__exe.dev/login?redirect=/"
+	// exeDoorPath is where the page sends a visitor who picks this door,
+	// and exeReturnPath is where exe.dev sends the visitor back.
+	exeDoorPath   = "/door/exe"
+	exeReturnPath = "/door/exe/return"
+
+	// exeLoginPath is exe.dev's own sign-in page, which the proxy serves
+	// on every site, and exeRedirectParam names the path the proxy sends
+	// the visitor to afterwards.
+	exeLoginPath     = "/__exe.dev/login"
+	exeRedirectParam = "redirect"
+
+	// emailSeparator is in every email address, and in no GitHub login.
+	emailSeparator = "@"
 )
 
 // ExeDoor trusts exe.dev's proxy: a request with the proxy's identity
 // headers is from that visitor. The door is only safe where every
 // request comes through the proxy, which is the case for a VM on
 // exe.dev and nowhere else.
+//
+// The headers are on every request of a visitor who has signed in at
+// exe.dev, but the door reads them on its own two pages only, and the
+// gate keeps a session from then on. So a visitor who is signed in at
+// exe.dev can still pick another door, and can sign out.
 type ExeDoor struct{}
 
 func (ExeDoor) Kind() string { return DoorExe }
 
-func (ExeDoor) Identify(r *http.Request) (Identity, bool) {
+func (ExeDoor) Register(mux *http.ServeMux, signedIn SignedIn) {
+	// The start: a visitor exe.dev already knows is signed in at once,
+	// and anyone else goes to exe.dev's sign-in and comes back.
+	mux.HandleFunc("GET "+exeDoorPath, func(w http.ResponseWriter, r *http.Request) {
+		if identity, ok := exeIdentity(r); ok {
+			signedIn(w, r, identity)
+			return
+		}
+
+		query := url.Values{exeRedirectParam: {exeReturnPath}}
+		http.Redirect(w, r, exeLoginPath+"?"+query.Encode(), http.StatusFound)
+	})
+
+	// The return. A visitor without the headers is not sent to exe.dev
+	// again: a proxy that never adds them would send the browser round
+	// in a circle.
+	mux.HandleFunc("GET "+exeReturnPath, func(w http.ResponseWriter, r *http.Request) {
+		identity, ok := exeIdentity(r)
+		if !ok {
+			http.Error(w, "exe.dev did not say who you are", http.StatusUnauthorized)
+			return
+		}
+
+		signedIn(w, r, identity)
+	})
+}
+
+// exeIdentity is who exe.dev's proxy says a request is from, if the
+// proxy says so and the answer is an email address.
+func exeIdentity(r *http.Request) (Identity, bool) {
 	email := strings.ToLower(strings.TrimSpace(r.Header.Get(exeEmailHeader)))
 	user := r.Header.Get(exeUserHeader)
-	if email == "" || user == "" || len(email) > maxLoginLength {
+
+	isEmail := strings.Contains(email, emailSeparator)
+	if !isEmail || user == "" || len(email) > maxLoginLength {
 		return Identity{}, false
 	}
 
 	return Identity{Login: email}, true
 }
-
-func (ExeDoor) Register(mux *http.ServeMux, signedIn SignedIn) {}
 
 // ---------------------------------------------------------------------
 // The GitHub door: OAuth's web flow, and the login GitHub reports.
@@ -183,8 +223,6 @@ type GitHubDoor struct {
 }
 
 func (*GitHubDoor) Kind() string { return DoorGitHub }
-
-func (*GitHubDoor) Identify(r *http.Request) (Identity, bool) { return Identity{}, false }
 
 func (d *GitHubDoor) Register(mux *http.ServeMux, signedIn SignedIn) {
 	secure := strings.HasPrefix(d.PublicURL, "https://")
@@ -284,12 +322,25 @@ func (d *GitHubDoor) identify(code string) (Identity, error) {
 	if err := doJSON(client, userRequest, &user); err != nil {
 		return Identity{}, err
 	}
-	if user.Login == "" || len(user.Login) > maxLoginLength {
+	login, ok := githubLogin(user.Login)
+	if !ok {
 		return Identity{}, errors.New("github: no login")
 	}
 
-	// GitHub logins do not differ by case, so one spelling is kept.
-	return Identity{Login: strings.ToLower(user.Login), Name: user.Name}, nil
+	return Identity{Login: login, Name: user.Name}, nil
+}
+
+// githubLogin is the login the door signs a visitor in with, from the
+// one GitHub reported. GitHub logins do not differ by case, so one
+// spelling is kept. A login with an @ is refused: GitHub has none, and
+// one would pass for another door's email address.
+func githubLogin(reported string) (string, bool) {
+	isEmailShaped := strings.Contains(reported, emailSeparator)
+	if reported == "" || len(reported) > maxLoginLength || isEmailShaped {
+		return "", false
+	}
+
+	return strings.ToLower(reported), true
 }
 
 // doJSON makes a request and decodes a successful answer's JSON.

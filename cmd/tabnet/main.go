@@ -59,6 +59,9 @@ const (
 	// goSourceSuffix marks the one embedded file that is not the site's.
 	goSourceSuffix = ".go"
 
+	// doorSeparator is between the kinds of door in the --door setting.
+	doorSeparator = ","
+
 	// headerTimeout bounds how long a client may take to send a
 	// request's headers.
 	headerTimeout = 10 * time.Second
@@ -77,7 +80,7 @@ func main() {
 	publicURL := flag.String("public-url", "http://localhost:8080", "the address browsers reach the gate at")
 	dataDir := flag.String("data", "data", "where the gate and headscale keep their state")
 	headscaleBinary := flag.String("headscale", "headscale", "the headscale program")
-	doorKind := flag.String("door", gate.DoorDev, "how visitors sign in: dev, exe or github")
+	doorKinds := flag.String("door", gate.DoorDev, "how visitors sign in: dev, exe or github, or several with commas between")
 	maxNodes := flag.Int("max-nodes", 200, "the most tabs on the network at once")
 	maxNodesPerUser := flag.Int("max-nodes-per-user", 4, "the most tabs of one visitor at once")
 	showVersion := flag.Bool("version", false, "print the version and exit")
@@ -93,7 +96,7 @@ func main() {
 		publicURL:       strings.TrimRight(*publicURL, "/"),
 		dataDir:         *dataDir,
 		headscaleBinary: *headscaleBinary,
-		doorKind:        *doorKind,
+		doorKinds:       *doorKinds,
 		maxNodes:        *maxNodes,
 		maxNodesPerUser: *maxNodesPerUser,
 	}); err != nil {
@@ -107,7 +110,7 @@ type options struct {
 	publicURL       string
 	dataDir         string
 	headscaleBinary string
-	doorKind        string
+	doorKinds       string
 	maxNodes        int
 	maxNodesPerUser int
 }
@@ -134,7 +137,7 @@ func run(opts options) error {
 	// gate should start both again.
 	failed := make(chan error, 1)
 	go func() { failed <- server.ListenAndServe() }()
-	log.Printf("tabnet %s: serving %s on %s, door %q", version, opts.publicURL, opts.listen, opts.doorKind)
+	log.Printf("tabnet %s: serving %s on %s, door %q", version, opts.publicURL, opts.listen, opts.doorKinds)
 
 	select {
 	case err := <-failed:
@@ -175,7 +178,7 @@ func start(ctx context.Context, opts options) (*network, error) {
 		return nil, err
 	}
 
-	door, err := newDoor(opts.doorKind, opts.publicURL)
+	doors, err := newDoors(opts.doorKinds, opts.publicURL)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +216,7 @@ func start(ctx context.Context, opts options) (*network, error) {
 
 	handler, err := gate.New(gate.Config{
 		PublicURL:       opts.publicURL,
-		Door:            door,
+		Doors:           doors,
 		Coordinator:     coordinator,
 		SessionKey:      sessionKey,
 		MaxNodes:        opts.maxNodes,
@@ -230,6 +233,22 @@ func start(ctx context.Context, opts options) (*network, error) {
 	}
 
 	return &network{handler: handler, coordinator: coordinator, relay: relayServer}, nil
+}
+
+// newDoors makes the gate's doors from the --door setting: one kind, or
+// several with commas between, which the page offers in that order.
+func newDoors(setting, publicURL string) ([]gate.Door, error) {
+	var doors []gate.Door
+
+	for _, kind := range strings.Split(setting, doorSeparator) {
+		door, err := newDoor(strings.TrimSpace(kind), publicURL)
+		if err != nil {
+			return nil, err
+		}
+		doors = append(doors, door)
+	}
+
+	return doors, nil
 }
 
 // newDoor is the door of a kind.

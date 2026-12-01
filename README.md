@@ -40,7 +40,7 @@ it.
 ## What a visitor does
 
 1. Open the site and sign in: with GitHub, or with exe.dev where the
-   site runs there.
+   site runs there, or with either where the site offers both.
 2. The page loads the node, about 8 MB, and joins. It then shows the
    tab's address on the network and everyone else whose tab is open.
 3. Use the apps. Each one is a few routes served from the tab and a few
@@ -121,13 +121,14 @@ $ nix run github:fzakaria/tabnet#deploy -- tabnet.exe.xyz https://tabnet.exe.xyz
 
 | variable             | what it sets                                   |
 | -------------------- | ---------------------------------------------- |
-| `DOOR`               | how visitors sign in: `exe` or `github`, `exe` |
+| `DOOR`               | how visitors sign in: `exe`, `github`, or both |
+|                      | as `github,exe`; `exe` unless named            |
 | `MAX_NODES`          | the most tabs on the network at once, 200      |
 | `MAX_NODES_PER_USER` | the most tabs of one visitor at once, 4        |
 
 The `exe` door trusts the identity headers exe.dev's proxy adds, so it
 is only for a machine nothing reaches except through that proxy. The
-`github` door needs an OAuth app whose callback is
+`github` door needs an OAuth app whose redirect URI is
 `<public address>/door/github/callback`, and its two secrets in
 `/etc/tabnet/github.env` on the machine:
 

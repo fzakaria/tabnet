@@ -28,16 +28,21 @@ machine one public HTTPS port, as exe.dev does.
 
 ## The door
 
-A door (`internal/gate/door.go`) proves who a visitor is. A gate has one
-door, and there are three kinds:
+A door (`internal/gate/door.go`) proves who a visitor is. A gate has
+one door or several, and there are three kinds:
 
 - `github` is OAuth's web flow with no scopes. The identity is the
   account's login.
-- `exe` reads the two headers exe.dev's proxy adds for a signed-in
-  visitor. The identity is the email address. The door is safe only
-  where every request comes through that proxy.
+- `exe` reads the two headers exe.dev's proxy adds for a visitor who
+  has signed in at exe.dev, sending the visitor there first if the
+  headers are missing. The identity is the email address. The door is
+  safe only where every request comes through that proxy.
 - `dev` takes whatever name is typed, and refuses to be constructed for
   a public address.
+
+Two doors must not give two people one login. An `exe` login is always
+an email address and a `github` login never has an `@`, and each door
+refuses an identity of the other's shape.
 
 After the door, the gate holds the identity in a signed cookie. It
 keeps no table of sessions.

@@ -38,12 +38,21 @@ function makeBadge(element, app, isShown) {
   };
 }
 
-// Shows the door of the gate's kind.
-function showDoor(kind) {
-  document.getElementById("door").hidden = false;
+// Shows the gate's doors: the sign-in control of each kind the gate has,
+// in the order the gate names them.
+function showDoors(kinds) {
+  const door = document.getElementById("door");
+  door.hidden = false;
 
-  const element = document.getElementById(DOOR_ELEMENTS[kind]);
-  if (element) {
+  for (const kind of kinds) {
+    const element = document.getElementById(DOOR_ELEMENTS[kind]);
+    if (!element) {
+      continue;
+    }
+
+    // Appending an element that is already in the page moves the
+    // element, so the controls end up in the gate's order.
+    door.append(element);
     element.hidden = false;
   }
 }
@@ -189,5 +198,5 @@ showBuild(session.build);
 if (session.login) {
   showNetwork(session);
 } else {
-  showDoor(session.door);
+  showDoors(session.doors);
 }

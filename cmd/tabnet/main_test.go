@@ -125,7 +125,7 @@ func TestTwoNodes(t *testing.T) {
 		publicURL:       gateURL,
 		dataDir:         t.TempDir(),
 		headscaleBinary: binary,
-		doorKind:        gate.DoorDev,
+		doorKinds:       gate.DoorDev,
 		maxNodes:        10,
 		maxNodesPerUser: 2,
 	})
@@ -194,5 +194,53 @@ func TestTwoNodes(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(greeting)); got != want {
 		t.Errorf("alice answered %q, want %q", got, want)
+	}
+}
+
+// TestNewDoors checks how the --door setting becomes the gate's doors:
+// one kind or several with commas between, kept in the order given, and
+// an error for no kind, an unknown kind, or a GitHub door without its
+// OAuth app. It parses each setting and compares the kinds that result.
+func TestNewDoors(t *testing.T) {
+	const local = "http://localhost:8080"
+
+	cases := []struct {
+		name     string
+		setting  string
+		clientID string
+		want     []string
+	}{
+		{"one door", "exe", "", []string{gate.DoorExe}},
+		{"two doors, in order", "github,exe", "client", []string{gate.DoorGitHub, gate.DoorExe}},
+		{"spaces around a kind", "dev , exe", "", []string{gate.DoorDev, gate.DoorExe}},
+		{"no door", "", "", nil},
+		{"an unknown kind", "exe,nope", "", nil},
+		{"github without its app", "github", "", nil},
+	}
+
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv(githubClientIDEnv, test.clientID)
+			t.Setenv(githubClientSecretEnv, test.clientID)
+
+			doors, err := newDoors(test.setting, local)
+			if test.want == nil {
+				if err == nil {
+					t.Fatalf("newDoors(%q) made %d doors, want an error", test.setting, len(doors))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("newDoors(%q): %v", test.setting, err)
+			}
+
+			var kinds []string
+			for _, door := range doors {
+				kinds = append(kinds, door.Kind())
+			}
+			if strings.Join(kinds, ",") != strings.Join(test.want, ",") {
+				t.Errorf("newDoors(%q) = %v, want %v", test.setting, kinds, test.want)
+			}
+		})
 	}
 }

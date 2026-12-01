@@ -26,7 +26,8 @@
     </header>
 
     <!-- The front door: shown until the visitor has signed in. Which of
-         the three controls shows is the gate's to say (/api/session). -->
+         the three controls show is the gate's to say (/api/session): a
+         gate has one door or several. -->
     <main id="door" hidden>
       <h1>One sign-in, at the door.</h1>
       <p>
@@ -49,7 +50,7 @@
       </p>
 
       <p id="door-exe" class="door" hidden>
-        <a class="button" href="/__exe.dev/login?redirect=/">Sign in with exe.dev</a>
+        <a class="button" href="/door/exe">Sign in with exe.dev</a>
         <span class="note">Other members will see your email address.</span>
       </p>
     </main>
