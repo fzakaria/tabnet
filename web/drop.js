@@ -13,7 +13,7 @@
 // Both sides verify request.from.addr against the offer's peer address so a
 // third party who guesses or sees an offer ID can't claim or cancel it.
 
-import { bodyJSON, labelOf } from "./tabnet.js";
+import { bodyJSON } from "./tabnet.js";
 
 const OFFER_PATH = "/drop/offer";
 const TAKE_PATH = "/drop/take";
@@ -273,7 +273,7 @@ export function mountDrop(network, badge) {
     for (const peer of network.peers) {
       const option = document.createElement("option");
       option.value = peer.addr;
-      option.textContent = labelOf(peer);
+      option.textContent = network.label(peer);
       to.append(option);
     }
     to.value = chosen;
@@ -419,7 +419,7 @@ export function mountDrop(network, badge) {
       id: crypto.randomUUID(),
       file,
       addr: peer.addr,
-      to: labelOf(peer),
+      to: network.label(peer),
       state: Outgoing.WAITING,
     };
     outgoing.set(offer.id, offer);

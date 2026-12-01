@@ -1,7 +1,7 @@
 // Page entry point: shows sign-in doors until authenticated, then joins the
 // tailnet, renders online peers, and mounts the built-in apps.
 
-import { Network, getSession, labelOf, signOut } from "./tabnet.js";
+import { Network, getSession, signOut } from "./tabnet.js";
 import { mountPages } from "./pages.js";
 import { mountChat } from "./chat.js";
 import { mountDrop } from "./drop.js";
@@ -113,10 +113,10 @@ async function showNetwork(session) {
   let picked = "";
 
   // What this tab is listed as, which is what the other tabs list it as.
-  // Until the node has reported its own name, that is the login alone.
+  // Until the node has reported itself, that is the login alone.
   const ownLabel = () => {
     const self = network.status.self;
-    return self?.node ? labelOf(self) : network.login;
+    return self?.addr ? network.label(self) : network.login;
   };
 
   const drawMembers = () => {
@@ -145,7 +145,7 @@ async function showNetwork(session) {
       item.className = peer.addr === picked ? "peer selected" : "peer";
 
       // Show node hostname when a user has multiple tabs open.
-      item.append(labelOf(peer));
+      item.append(network.label(peer));
 
       const latency = document.createElement("span");
       latency.className = "latency";

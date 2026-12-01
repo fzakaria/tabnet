@@ -159,13 +159,9 @@ export function bodyJSON(message) {
   return JSON.parse(bodyText(message));
 }
 
-// The name a member's tab is listed under: the login, and the tab's own
-// node name beside it where the two differ. They differ when a member has
-// several tabs open, since each tab is a node and the nodes need names of
-// their own. Every tab uses this for itself as well as for the others, so
-// that a tab is called the same thing wherever it is listed.
-export function labelOf(member) {
-  return member.login === member.node ? member.login : `${member.login} (${member.node})`;
+// An IPv4 address as one number, for putting addresses in order.
+function addressNumber(addr) {
+  return addr.split(".").reduce((number, part) => number * 256 + Number(part), 0);
 }
 
 // Stub fs.stat/fs.lstat so tsnet sees STATE_DIR as an existing directory.
@@ -328,6 +324,28 @@ export class Network extends EventTarget {
   // Currently online peer tabs.
   get peers() {
     return (this.status.peers ?? []).filter((peer) => peer.online);
+  }
+
+  // The name a tab is listed under: the member's login, and a number
+  // beside it only while the member has several tabs open.
+  //
+  // The number is the tab's place among that member's tabs in order of
+  // address. Every tab sees the same addresses, so every tab gives a tab
+  // the same number, and a tab calls itself what the others call it. The
+  // name headscale gave the node is not shown: headscale numbers a node
+  // once, when the node joins, so a tab kept its "-1" after the tab it was
+  // told apart from had closed.
+  label(member) {
+    const own = this.status.self ? [this.status.self] : [];
+    const tabs = [...own, ...this.peers]
+      .filter((tab) => tab.login === member.login)
+      .sort((left, right) => addressNumber(left.addr) - addressNumber(right.addr));
+
+    const place = tabs.findIndex((tab) => tab.addr === member.addr);
+    if (tabs.length <= 1 || place < 0) {
+      return member.login;
+    }
+    return `${member.login} (tab ${place + 1})`;
   }
 
   // Register a handler for an incoming peer request. request.from contains
