@@ -59,10 +59,15 @@ LISTEN=0.0.0.0:8000
 for kind in $(echo "$DOOR" | tr ',' ' '); do
   case "$kind" in
     github)
-      if [ ! -f /etc/tabnet/github.env ]; then
-        echo "setup.sh: the github door needs /etc/tabnet/github.env" >&2
-        exit 1
-      fi
+      # Both lines have to be there before the gate is restarted: a
+      # gate told to have this door without them does not start, and
+      # the site is down until someone notices.
+      for name in GITHUB_CLIENT_ID GITHUB_CLIENT_SECRET; do
+        if ! grep -q "^$name=." /etc/tabnet/github.env 2>/dev/null; then
+          echo "setup.sh: the github door needs $name in /etc/tabnet/github.env" >&2
+          exit 1
+        fi
+      done
       ;;
     exe) ;;
     *)
