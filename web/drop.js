@@ -1,21 +1,17 @@
-// Drop: a file from one tab to another, if the other tab's member wants
-// the file.
+// Drop: pull-based file transfer between two tabs.
 //
-// A drop has two halves. The sender's tab offers a name and a size, and
-// sends no bytes. The receiving tab shows the offer, and if its member
-// accepts, fetches the file back from the sender's tab. A tab therefore
-// never holds a file its member did not ask for.
+// Transfers happen in two steps: the sender posts metadata (id, name, size)
+// without sending file bytes. If the receiver accepts, their tab fetches the
+// file back from the sender, so a tab never buffers unsolicited files.
 //
-//   sender's tab                            receiver's tab
-//   POST /drop/offer {id, name, size}  ──►  lists the offer
-//                    ◄──  POST /drop/take {id}       accepted: the answer
-//                                                    is the file
+//   sender                                  receiver
+//   POST /drop/offer {id, name, size}  ──►  show pending offer
+//                    ◄──  POST /drop/take {id}       accepted; response is file bytes
 //                    ◄──  POST /drop/decline {id}    declined
-//   POST /drop/withdraw {id}           ──►  the sender took the offer back
+//   POST /drop/withdraw {id}           ──►  sender canceled offer
 //
-// Both tabs check the address a request came from against the address
-// the offer was made to or from, so a third member who learns an offer's
-// id can neither take the file nor cancel the offer.
+// Both sides verify request.from.addr against the offer's peer address so a
+// third party who guesses or sees an offer ID can't claim or cancel it.
 
 import { bodyJSON } from "./tabnet.js";
 
@@ -24,9 +20,8 @@ const TAKE_PATH = "/drop/take";
 const DECLINE_PATH = "/drop/decline";
 const WITHDRAW_PATH = "/drop/withdraw";
 
-// The limits: one file's size, how many offers a tab lists and how many
-// of those may be from one sender, how many accepted files a tab holds,
-// and how many offers a tab may have out at once.
+// Limits: max file size, max pending incoming offers (total and per sender),
+// max received files buffered in memory, and max concurrent outgoing offers.
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_OFFERS = 8;
 const MAX_OFFERS_PER_SENDER = 2;
@@ -46,7 +41,7 @@ const HTTP_TOO_MANY = 429;
 const BYTES_PER_KB = 1024;
 const BYTES_PER_MB = 1024 * 1024;
 
-// Where an offer this tab made stands.
+// Outgoing offer states.
 const Outgoing = Object.freeze({
   WAITING: "waiting",
   TAKEN: "taken",
@@ -54,21 +49,21 @@ const Outgoing = Object.freeze({
   LEFT: "left",
 });
 
-// What the sender is told about each.
+// Status text shown for outgoing offers.
 const OUTGOING_TEXT = Object.freeze({
-  [Outgoing.WAITING]: "waiting for them to accept",
+  [Outgoing.WAITING]: "waiting for acceptance",
   [Outgoing.TAKEN]: "accepted and sent",
   [Outgoing.DECLINED]: "declined",
-  [Outgoing.LEFT]: "their tab closed",
+  [Outgoing.LEFT]: "recipient disconnected",
 });
 
-// Where an offer made to this tab stands.
+// Incoming offer states.
 const Incoming = Object.freeze({
   OFFERED: "offered",
   RECEIVING: "receiving",
 });
 
-// A size as a person reads one.
+// Format byte count for display.
 function formatSize(bytes) {
   if (bytes >= BYTES_PER_MB) {
     return `${(bytes / BYTES_PER_MB).toFixed(1)} MB`;
@@ -79,8 +74,8 @@ function formatSize(bytes) {
   return `${bytes} bytes`;
 }
 
-// A file name from a stranger, reduced to something safe to show and to
-// save under: no path, no control characters, not too long.
+// Sanitize a peer-supplied filename: strip path separators and control chars,
+// and clamp length.
 function cleanName(raw) {
   if (typeof raw !== "string") {
     return DEFAULT_NAME;
@@ -90,8 +85,7 @@ function cleanName(raw) {
   return name === "" ? DEFAULT_NAME : name;
 }
 
-// A request's body as an object, or an empty object if the body is not
-// JSON or not an object. Every field is then checked where it is used.
+// Parse JSON request body into a plain object, returning {} on invalid JSON.
 function readObject(request) {
   try {
     const value = bodyJSON(request);
@@ -101,18 +95,17 @@ function readObject(request) {
   }
 }
 
-// Whether a stranger's offer id is one this tab will keep.
+// Validate a peer-supplied offer ID.
 function isId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_ID_LENGTH;
 }
 
-// A member as the lists name one: the login, and the tab's own name
-// where the member has several tabs.
+// Display label for a peer; include node name if the user has multiple tabs.
 function labelOf(peer) {
   return peer.login === peer.node ? peer.login : `${peer.login} (${peer.node})`;
 }
 
-// A button for one row of a list.
+// Create a list row action button.
 function makeButton(text, className, onClick) {
   const button = document.createElement("button");
   button.type = "button";
@@ -122,7 +115,7 @@ function makeButton(text, className, onClick) {
   return button;
 }
 
-// One row of a list: a label, then its buttons.
+// Create a list item with a text label and trailing action buttons.
 function makeRow(text, buttons) {
   const item = document.createElement("li");
 
@@ -146,21 +139,19 @@ export function mountDrop(network, badge) {
   const outgoingList = document.getElementById("outgoing");
   const outgoingEmpty = document.getElementById("outgoing-empty");
 
-  // The offers made to this tab: { id, from, addr, name, size, state }.
-  // An offer holds no bytes.
+  // Pending incoming offers (metadata only): { id, from, addr, name, size, state }.
   let offers = [];
 
-  // The files this tab's member accepted: { from, name, bytes }.
+  // Accepted files held in memory: { from, name, bytes }.
   let held = [];
 
-  // The offers this tab made, by id: { id, file, addr, to, state }.
+  // Outgoing offers keyed by ID: { id, file, addr, to, state }.
   const outgoing = new Map();
 
-  // Accepts an offer: fetches the file from the sender's tab and holds
-  // the file for the member to save.
+  // Accept an offer by fetching the file from the sender's tab.
   const accept = async (offer) => {
     if (held.length >= MAX_HELD) {
-      result.textContent = "Save or discard a received file first: this tab holds no more.";
+      result.textContent = "Save or discard a received file first (inbox is full).";
       return;
     }
 
@@ -172,12 +163,12 @@ export function mountDrop(network, badge) {
         json: { id: offer.id },
       });
       if (!response.ok) {
-        throw new Error("the offer is gone");
+        throw new Error("offer is no longer available");
       }
 
-      // The sender said how large the file is before the member chose.
+      // Verify received byte count matches the advertised offer size.
       if (response.body.length !== offer.size) {
-        throw new Error("the file is not the size that was offered");
+        throw new Error("file size did not match offer");
       }
 
       held.push({ from: offer.from, name: offer.name, bytes: response.body });
@@ -191,16 +182,16 @@ export function mountDrop(network, badge) {
     drawInbox();
   };
 
-  // Declines an offer and tells the sender's tab.
+  // Decline an offer and notify the sender.
   const decline = (offer) => {
     offers = offers.filter((other) => other !== offer);
     drawOffers();
 
-    // A sender whose tab has closed has nothing to be told.
+    // Ignore errors if the sender already closed their tab.
     network.fetch({ addr: offer.addr }, DECLINE_PATH, { json: { id: offer.id } }).catch(() => {});
   };
 
-  // Draws the offers made to this tab.
+  // Render pending incoming offers.
   const drawOffers = () => {
     offerList.replaceChildren();
     offersEmpty.hidden = offers.length > 0;
@@ -209,7 +200,7 @@ export function mountDrop(network, badge) {
       const text = `${offer.name} (${formatSize(offer.size)}) from ${offer.from}`;
 
       if (offer.state === Incoming.RECEIVING) {
-        offerList.append(makeRow(`${text}: receiving`, []));
+        offerList.append(makeRow(`${text}: receiving...`, []));
         continue;
       }
 
@@ -222,15 +213,14 @@ export function mountDrop(network, badge) {
     }
   };
 
-  // Draws the files this tab holds.
+  // Render received files held in memory.
   const drawInbox = () => {
     inbox.replaceChildren();
     inboxEmpty.hidden = held.length > 0;
 
     for (const file of held) {
       const save = makeButton("Save", "", () => {
-        // The browser is handed plain bytes and a download, never
-        // something to render.
+        // Force download as application/octet-stream instead of rendering inline.
         const url = URL.createObjectURL(new Blob([file.bytes], { type: DEFAULT_TYPE }));
         const link = document.createElement("a");
         link.href = url;
@@ -249,16 +239,16 @@ export function mountDrop(network, badge) {
     }
   };
 
-  // Takes back an offer this tab made and tells the receiving tab.
+  // Cancel an outgoing offer and notify the receiver.
   const withdraw = (offer) => {
     outgoing.delete(offer.id);
     drawOutgoing();
 
-    // A receiver whose tab has closed has nothing to be told.
+    // Ignore errors if the receiver already closed their tab.
     network.fetch({ addr: offer.addr }, WITHDRAW_PATH, { json: { id: offer.id } }).catch(() => {});
   };
 
-  // Draws the offers this tab made.
+  // Render outgoing offers.
   const drawOutgoing = () => {
     outgoingList.replaceChildren();
     outgoingEmpty.hidden = outgoing.size > 0;
@@ -267,8 +257,7 @@ export function mountDrop(network, badge) {
       const size = formatSize(offer.file.size);
       const text = `${offer.file.name} (${size}) to ${offer.to}: ${OUTGOING_TEXT[offer.state]}`;
 
-      // An offer still waiting can be taken back; a settled one is only
-      // a line to clear.
+      // Waiting offers can be withdrawn; completed ones can be cleared from the list.
       const button =
         offer.state === Outgoing.WAITING
           ? makeButton("Withdraw", "quiet", () => withdraw(offer))
@@ -281,7 +270,7 @@ export function mountDrop(network, badge) {
     }
   };
 
-  // The choice of who to offer to, redrawn as members come and go.
+  // Refresh recipient dropdown as peers join and leave.
   const drawRecipients = () => {
     const chosen = to.value;
     to.replaceChildren();
@@ -298,8 +287,7 @@ export function mountDrop(network, badge) {
     }
   };
 
-  // Settles the offers of tabs that have closed: an offer from a closed
-  // tab cannot be accepted, and an offer to one will never be answered.
+  // Clean up offers tied to peers that have gone offline.
   const dropClosedTabs = () => {
     const open = new Set(network.peers.map((peer) => peer.addr));
 
@@ -328,21 +316,21 @@ export function mountDrop(network, badge) {
   });
   drawRecipients();
 
-  // Another tab offers this tab a file.
+  // Receive an incoming file offer.
   network.route("POST", OFFER_PATH, (request) => {
     const { id, name, size } = readObject(request);
     const { login, addr } = request.from;
 
     if (!isId(id) || !Number.isInteger(size) || size <= 0) {
-      return { status: HTTP_BAD_REQUEST, body: "not an offer" };
+      return { status: HTTP_BAD_REQUEST, body: "invalid offer" };
     }
     if (size > MAX_FILE_BYTES) {
-      return { status: HTTP_TOO_LARGE, body: "the file is too large" };
+      return { status: HTTP_TOO_LARGE, body: "file exceeds size limit" };
     }
 
     const fromSender = offers.filter((offer) => offer.from === login).length;
     if (offers.length >= MAX_OFFERS || fromSender >= MAX_OFFERS_PER_SENDER) {
-      return { status: HTTP_TOO_MANY, body: "they have too many offers waiting" };
+      return { status: HTTP_TOO_MANY, body: "recipient has too many pending offers" };
     }
 
     offers.push({
@@ -358,12 +346,11 @@ export function mountDrop(network, badge) {
     return null;
   });
 
-  // The sender's tab takes an offer back.
+  // Handle offer withdrawal from the sender.
   network.route("POST", WITHDRAW_PATH, (request) => {
     const { id } = readObject(request);
 
-    // Only the tab that made an offer may take the offer back, and not
-    // while the file is on its way.
+    // Only the original sender may withdraw, and not once transfer is in progress.
     offers = offers.filter((offer) => {
       const isTheirs = offer.id === id && offer.addr === request.from.addr;
       return !isTheirs || offer.state === Incoming.RECEIVING;
@@ -372,8 +359,7 @@ export function mountDrop(network, badge) {
     return null;
   });
 
-  // The offer a request names, if this tab made that offer to the tab
-  // the request came from and the offer is still waiting.
+  // Look up a waiting outgoing offer matching both ID and recipient address.
   const waitingOfferFor = (request) => {
     const { id } = readObject(request);
     const offer = outgoing.get(id);
@@ -384,26 +370,25 @@ export function mountDrop(network, badge) {
     return offer;
   };
 
-  // The receiving tab's member accepted: the answer is the file.
+  // Serve file bytes when the recipient accepts.
   network.route("POST", TAKE_PATH, async (request) => {
     const offer = waitingOfferFor(request);
     if (!offer) {
-      return { status: HTTP_NOT_FOUND, body: "no such offer" };
+      return { status: HTTP_NOT_FOUND, body: "offer not found" };
     }
 
-    // Settled before the file is read, so that a second request for the
-    // same offer finds nothing waiting.
+    // Mark taken before awaiting arrayBuffer() to prevent duplicate downloads.
     offer.state = Outgoing.TAKEN;
     drawOutgoing();
 
     return new Uint8Array(await offer.file.arrayBuffer());
   });
 
-  // The receiving tab's member declined.
+  // Handle rejection from the recipient.
   network.route("POST", DECLINE_PATH, (request) => {
     const offer = waitingOfferFor(request);
     if (!offer) {
-      return { status: HTTP_NOT_FOUND, body: "no such offer" };
+      return { status: HTTP_NOT_FOUND, body: "offer not found" };
     }
 
     offer.state = Outgoing.DECLINED;
@@ -411,31 +396,30 @@ export function mountDrop(network, badge) {
     return null;
   });
 
-  // Offers the chosen file to the chosen member.
+  // Submit a new outgoing file offer.
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
 
     const file = fileInput.files[0];
     const peer = network.peers.find((candidate) => candidate.addr === to.value);
     if (!file || !peer) {
-      result.textContent = "Pick a member and a file.";
+      result.textContent = "Select a recipient and a file.";
       return;
     }
     if (file.size === 0) {
-      result.textContent = "That file is empty.";
+      result.textContent = "Cannot send an empty file.";
       return;
     }
     if (file.size > MAX_FILE_BYTES) {
-      result.textContent = `That file is ${formatSize(file.size)}; the limit is ${formatSize(MAX_FILE_BYTES)}.`;
+      result.textContent = `File is ${formatSize(file.size)} (limit is ${formatSize(MAX_FILE_BYTES)}).`;
       return;
     }
     if (outgoing.size >= MAX_OUTGOING) {
-      result.textContent = "Withdraw or clear one of your offers first.";
+      result.textContent = "Withdraw or clear an existing offer first.";
       return;
     }
 
-    // Listed before the offer is sent: the receiving tab may answer
-    // before the offer's own request returns.
+    // Record the offer before sending so a fast /drop/take isn't rejected.
     const offer = {
       id: crypto.randomUUID(),
       file,

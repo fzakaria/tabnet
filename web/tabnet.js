@@ -1,27 +1,23 @@
-// The network, as the page's scripts use it. An app needs three things
-// and this module is those three:
+// Browser wrapper around the cmd/node WebAssembly binary:
 //
-//   network.route("POST", "/chat/message", (request) => ...)   serve
-//   await network.fetch(peer, "/chat/message", { json: ... })  fetch
-//   request.from.login                                         who sent it
+//   network.route("POST", "/chat/message", (request) => ...)
+//   await network.fetch(peer, "/chat/message", { json: ... })
+//   request.from.login  // verified sender identity from WhoIs
 //
-// The node itself is cmd/node, compiled to WebAssembly. This module
-// loads it, joins with a key from the gate, and turns its two callbacks
-// into routes and events.
+// Loads node.wasm, requests a preauth key from /api/join, and bridges the
+// Wasm callbacks into HTTP-style routes and status events.
 
-// The header the gate wants on every request that changes something.
+// Required custom header on state-changing API requests (CSRF guard).
 const GUARD_HEADERS = { "X-Tabnet": "1" };
 
-// Where the node is fetched from, and the directory the node is told is
-// its own (cmd/node's stateDir).
+// Wasm binary URL and dummy state directory path (matches cmd/node stateDir).
 const NODE_URL = "/node.wasm";
 const STATE_DIR = "/tabnet";
 
-// What stat() says a directory is: the file type bits of a mode.
+// POSIX mode bits for a 0700 directory (S_IFDIR | 0700).
 const DIRECTORY_MODE = 0o040000 | 0o700;
 
-// How long to wait for the node's program to define its entry point, and
-// how often to look.
+// Timeout and poll interval while waiting for Wasm to register tabnetStart.
 const ENTRY_TIMEOUT_MS = 10_000;
 const ENTRY_POLL_MS = 20;
 
@@ -32,33 +28,31 @@ const HTTP_ERROR = 500;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-// Who the gate says the visitor is, and which build the gate is:
-// { doors, login, name, build }, with an empty login when nobody is
-// signed in and an empty build when the gate was built outside Nix.
+// Fetch current session state: { doors, login, name, build }.
+// login is empty when signed out; build is empty outside Nix builds.
 export async function getSession() {
   const response = await fetch("/api/session");
   return response.json();
 }
 
-// Ends the visitor's session at the gate.
+// Clear the session cookie.
 export async function signOut() {
   await fetch("/api/sign-out", { method: "POST", headers: GUARD_HEADERS });
 }
 
-// The text of a request's or a response's body.
+// Decode a request or response body as UTF-8 text.
 export function bodyText(message) {
   return decoder.decode(message.body);
 }
 
-// A request's or a response's body, parsed as JSON.
+// Parse a request or response body as JSON.
 export function bodyJSON(message) {
   return JSON.parse(bodyText(message));
 }
 
-// Gives Go's runtime the one directory tsnet asks for. Go's loader
-// (wasm_exec.js) has a file system in which every call fails; tsnet
-// checks that its state directory exists before it starts, although
-// the node keeps its state in memory and writes no file.
+// Stub fs.stat/fs.lstat so tsnet sees STATE_DIR as an existing directory.
+// wasm_exec.js fails all FS calls by default; tsnet checks its state dir on
+// startup even when using an in-memory store.
 function provideStateDir() {
   const fs = globalThis.fs;
 
@@ -68,7 +62,7 @@ function provideStateDir() {
     return error;
   };
 
-  // Every field Go reads from a stat result.
+  // Minimal stat object matching what Go's syscall/fs layer reads.
   const directory = {
     dev: 0,
     ino: 0,
@@ -98,8 +92,7 @@ function provideStateDir() {
   fs.lstat = stat;
 }
 
-// Loads the node's program and runs it, once. Resolves when the program
-// has defined its entry point, tabnetStart.
+// Instantiate and start node.wasm once; resolves when tabnetStart is defined.
 let nodeLoading = null;
 function loadNode() {
   if (nodeLoading) {
@@ -112,13 +105,13 @@ function loadNode() {
     const go = new globalThis.Go();
     const result = await WebAssembly.instantiateStreaming(fetch(NODE_URL), go.importObject);
 
-    // The program never returns: it stays to answer calls.
+    // go.run() never resolves because cmd/node blocks in select{}.
     go.run(result.instance);
 
     const deadline = Date.now() + ENTRY_TIMEOUT_MS;
     while (typeof globalThis.tabnetStart !== "function") {
       if (Date.now() > deadline) {
-        throw new Error("the node did not start");
+        throw new Error("Wasm node failed to initialize");
       }
       await new Promise((resolve) => setTimeout(resolve, ENTRY_POLL_MS));
     }
@@ -127,9 +120,8 @@ function loadNode() {
   return nodeLoading;
 }
 
-// A handler's return value as the { status, headers, body } the node
-// writes. A handler may return a string, a Uint8Array, nothing at all,
-// a whole response, or any other value, which is sent as JSON.
+// Normalize a route handler's return value into { status, headers, body }.
+// Accepts null/undefined, string, Uint8Array, full response object, or JSON value.
 function toResponse(value) {
   if (value === undefined || value === null) {
     return { status: HTTP_OK, headers: {}, body: new Uint8Array() };
@@ -158,25 +150,24 @@ function toResponse(value) {
   };
 }
 
-// One tab's membership of the network. It fires "status" each time the
-// tab's view of the network changes.
+// Tailnet node wrapper for a single browser tab. Dispatches "status" events
+// whenever node state or peer membership changes.
 export class Network extends EventTarget {
-  // The node's own object: { fetch, close }.
+  // Handle returned by tabnetStart: { fetch, close }.
   #node = null;
 
-  // Handlers by "METHOD /path".
+  // Route handlers keyed by "METHOD /path".
   #routes = new Map();
 
-  // The node's last report: { state, self, peers }.
+  // Latest status snapshot: { state, self, peers }.
   status = { state: "", self: null, peers: [] };
 
-  // The login the network reports for this tab.
+  // Login assigned to this tab by the server.
   login = "";
 
-  // Joins: asks the gate for a key, loads the node and starts it. The
-  // progress callback is told what is happening, for the page to show.
+  // Request a preauth key, load node.wasm, and join the tailnet.
   async join(progress = () => {}) {
-    progress("Asking the gate for a key.");
+    progress("Requesting auth key...");
     const response = await fetch("/api/join", { method: "POST", headers: GUARD_HEADERS });
     if (!response.ok) {
       throw new Error((await response.text()).trim());
@@ -184,10 +175,10 @@ export class Network extends EventTarget {
     const key = await response.json();
     this.login = key.login;
 
-    progress("Loading the node, about 8 MB.");
+    progress("Loading WebAssembly node (~8 MB)...");
     await loadNode();
 
-    progress("Joining the network.");
+    progress("Joining tailnet...");
     this.#node = await globalThis.tabnetStart({
       controlURL: key.controlURL,
       authKey: key.authKey,
@@ -200,36 +191,35 @@ export class Network extends EventTarget {
     });
   }
 
-  // The other tabs that are open now.
+  // Currently online peer tabs.
   get peers() {
     return (this.status.peers ?? []).filter((peer) => peer.online);
   }
 
-  // Serves a method and path. The handler gets the request, whose
-  // `from` is the sender's identity as the network reports it:
-  // { login, name, node, addr }.
+  // Register a handler for an incoming peer request. request.from contains
+  // the verified sender identity: { login, name, node, addr }.
   route(method, path, handler) {
     this.#routes.set(`${method} ${path}`, handler);
   }
 
-  // Answers one peer's request with the route that matches.
+  // Dispatch an incoming peer request to the matching route handler.
   async #serve(request) {
     const handler = this.#routes.get(`${request.method} ${request.path}`);
     if (!handler) {
-      return { status: HTTP_NOT_FOUND, headers: {}, body: encoder.encode("no such path") };
+      return { status: HTTP_NOT_FOUND, headers: {}, body: encoder.encode("not found") };
     }
 
     try {
       return toResponse(await handler(request));
     } catch (error) {
-      console.error("tabnet: a handler failed:", error);
-      return { status: HTTP_ERROR, headers: {}, body: encoder.encode("the handler failed") };
+      console.error("tabnet: route handler error:", error);
+      return { status: HTTP_ERROR, headers: {}, body: encoder.encode("internal error") };
     }
   }
 
-  // Makes a request to a peer. `init` may have a method, headers, and
-  // either a body (a string or a Uint8Array) or `json`, a value to send
-  // as JSON. Resolves to { ok, status, headers, body }.
+  // Send an HTTP request to a peer tab over WireGuard.
+  // init accepts method, headers, and either body (string/Uint8Array) or json.
+  // Resolves to { ok, status, headers, body }.
   async fetch(peer, path, init = {}) {
     const headers = { ...(init.headers ?? {}) };
     let body = init.body;
@@ -253,8 +243,8 @@ export class Network extends EventTarget {
     return response;
   }
 
-  // Makes the same request to every peer, and resolves when each has
-  // answered or failed. A peer that fails is skipped: tabs close.
+  // Send the same request to every online peer, ignoring individual failures
+  // (e.g., peers that closed their tab mid-request).
   async broadcast(path, init = {}) {
     const requests = this.peers.map((peer) => this.fetch(peer, path, init).catch(() => null));
     return Promise.all(requests);

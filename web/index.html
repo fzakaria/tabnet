@@ -3,10 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>tabnet: a private network whose members are browser tabs</title>
+    <title>tabnet: a private network of browser tabs</title>
     <meta
       name="description"
-      content="Sign in once and your browser tab joins a private network. It can visit other tabs and serve them, and every request arrives with the sender's name."
+      content="Sign in once and your browser tab joins a private Tailscale network. Visit other tabs, serve requests, and get verified sender identity on every request."
     />
     <link rel="icon" href="mark.svg" type="image/svg+xml" />
     <link rel="icon" href="icon-32.png" sizes="32x32" type="image/png" />
@@ -16,61 +16,60 @@
   <body>
     <header class="brand">
       <a class="name" href="/"><img src="mark.svg" alt="" /> tabnet</a>
-      <span class="tagline">a private network whose members are browser tabs</span>
+      <span class="tagline">a private network of browser tabs</span>
 
-      <!-- Who is signed in, once someone is. -->
+      <!-- Signed-in user header -->
       <span class="visitor" id="visitor" hidden>
         <span id="visitor-login"></span>
         <button type="button" id="sign-out" class="quiet">Sign out</button>
       </span>
     </header>
 
-    <!-- The front door: shown until the visitor has signed in. Which of
-         the three controls show is the gate's to say (/api/session): a
-         gate has one door or several. -->
+    <!-- Sign-in screen: visible until authenticated. Enabled doors come
+         from /api/session. -->
     <main id="door" hidden>
-      <h1>One sign-in, at the door.</h1>
+      <h1>Sign in to join</h1>
       <p>
-        After it, this tab is a member of a private network. It can visit the other tabs on the
-        network and it can serve them. Every request a tab receives comes with the name its sender
-        signed in with, so nothing on the network has a login page of its own.
+        Once you sign in, this tab joins a private Tailscale network where it can send requests to
+        other open tabs and serve requests back. The network verifies who sent each request, so apps
+        don't need their own login.
       </p>
 
       <form id="door-dev" class="door" method="post" action="/door/dev" hidden>
-        <label for="dev-login">This is a development gate, which believes any name.</label>
+        <label for="dev-login">Local dev mode: enter any username.</label>
         <div class="row">
-          <input id="dev-login" name="login" placeholder="a name" autocomplete="off" required />
+          <input id="dev-login" name="login" placeholder="username" autocomplete="off" required />
           <button type="submit">Sign in</button>
         </div>
       </form>
 
       <p id="door-github" class="door" hidden>
         <a class="button" href="/door/github">Sign in with GitHub</a>
-        <span class="note">Other members will see your GitHub login. Nothing else is read.</span>
+        <span class="note">Other users will see your GitHub username. No other data is read.</span>
       </p>
 
       <p id="door-exe" class="door" hidden>
         <a class="button" href="/door/exe">Sign in with exe.dev</a>
-        <span class="note">Other members will see your email address.</span>
+        <span class="note">Other users will see your email address.</span>
       </p>
     </main>
 
-    <!-- The network: shown once the visitor has signed in. -->
+    <!-- Main UI: shown after sign-in -->
     <main id="network" hidden>
-      <p class="status" id="status" role="status">Starting.</p>
+      <p class="status" id="status" role="status">Starting...</p>
 
       <div class="columns">
-        <!-- Everyone whose tab is open now. -->
+        <!-- Online peer list -->
         <aside class="members">
           <h2>Online now <span class="count" id="member-count"></span></h2>
           <ul id="members"></ul>
           <p class="note" id="alone" hidden>
-            Nobody else has the page open. Open it in another browser, or sign in under another
-            name, to have someone to talk to.
+            No one else is online. Open this site in another browser or private window to test with
+            two tabs.
           </p>
         </aside>
 
-        <!-- The apps, one shown at a time. -->
+        <!-- Active app panel -->
         <section class="apps">
           <nav class="tabs" id="tabs" role="tablist">
             <button type="button" role="tab" data-app="pages" aria-selected="true">Pages</button>
@@ -83,22 +82,22 @@
             <button type="button" role="tab" data-app="board" aria-selected="false">Board</button>
           </nav>
 
-          <!-- Pages: every member serves one page from their tab. -->
+          <!-- Pages: each tab serves an HTML page -->
           <div class="app" id="app-pages">
             <p class="note">
-              Every member serves one page, from their own tab. Pick someone on the left to fetch
-              theirs. The page is made for you: it can greet you by the name you signed in with.
+              Each tab serves its own HTML page. Pick someone on the left to load theirs. Pages can
+              greet you by the name you signed in with.
             </p>
             <div class="viewer" id="page-viewer" hidden>
               <p class="viewer-title" id="page-title"></p>
-              <iframe id="page-frame" sandbox="" title="A member's page"></iframe>
+              <iframe id="page-frame" sandbox="" title="Peer page"></iframe>
             </div>
 
             <details class="editor" open>
               <summary>Your page</summary>
               <p class="note">
-                HTML, without scripts. <code>{{visitor}}</code> becomes the name of whoever is
-                looking, and <code>{{me}}</code> becomes yours.
+                HTML only (scripts are blocked). <code>{{visitor}}</code> expands to the viewer's
+                username and <code>{{me}}</code> expands to yours.
               </p>
               <textarea id="page-source" rows="8" spellcheck="false"></textarea>
               <div class="row">
@@ -109,17 +108,17 @@
             </details>
           </div>
 
-          <!-- Chat: a message goes straight to every tab that is open. -->
+          <!-- Chat: broadcasts messages to all open tabs -->
           <div class="app" id="app-chat" hidden>
             <p class="note">
-              A message goes from your tab to every tab that is open, and nowhere else. Nothing is
-              kept: a tab that opens later sees only what is said after.
+              Messages go directly from your tab to every other open tab. Nothing is stored on the
+              server, so anyone joining later only sees new messages.
             </p>
             <ol class="messages" id="messages"></ol>
             <form class="row" id="chat-form">
               <input
                 id="chat-text"
-                placeholder="Say something"
+                placeholder="Write a message..."
                 autocomplete="off"
                 maxlength="500"
               />
@@ -127,12 +126,12 @@
             </form>
           </div>
 
-          <!-- Drop: a file from one tab to another, if the other wants it. -->
+          <!-- Drop: pull-based file transfer between two tabs -->
           <div class="app" id="app-drop" hidden>
             <p class="note">
-              Offer a file to one member. They see its name and size, and the file leaves your tab
-              only if they accept. An accepted file is held in their tab's memory until they save it
-              or close the tab. The limit is 16 MB.
+              Offer a file (up to 16 MB) to another user. They see only the name and size until they
+              accept, when their tab fetches the file from yours and holds it in memory until saved
+              or closed.
             </p>
             <form class="row" id="drop-form">
               <select id="drop-to" required></select>
@@ -143,26 +142,26 @@
 
             <h3>Offered to you</h3>
             <ul class="inbox" id="offers"></ul>
-            <p class="note" id="offers-empty">Nothing yet.</p>
+            <p class="note" id="offers-empty">No pending offers.</p>
 
             <h3>Received</h3>
             <ul class="inbox" id="inbox"></ul>
-            <p class="note" id="inbox-empty">Nothing yet.</p>
+            <p class="note" id="inbox-empty">No files received yet.</p>
 
             <h3>Your offers</h3>
             <ul class="inbox" id="outgoing"></ul>
             <p class="note" id="outgoing-empty">None.</p>
           </div>
 
-          <!-- Board: a drawing every open tab shares. -->
+          <!-- Board: shared drawing canvas -->
           <div class="app" id="app-board" hidden>
             <p class="note">
-              Draw. Each tab keeps the strokes its own member drew and tells the others, so the
-              board is whatever the open tabs hold between them.
+              Draw on the canvas. Each tab stores its own strokes and broadcasts new ones, so the
+              board shows the combined strokes of all open tabs.
             </p>
             <canvas id="board" width="800" height="480"></canvas>
             <div class="row">
-              <button type="button" id="board-clear" class="quiet">Remove my strokes</button>
+              <button type="button" id="board-clear" class="quiet">Clear my strokes</button>
               <span class="note" id="board-legend"></span>
             </div>
           </div>
@@ -172,10 +171,10 @@
 
     <footer>
       <p>
-        The tabs are nodes of a
-        <a href="https://github.com/juanfont/headscale">headscale</a> network, each running
-        <a href="https://tailscale.com/kb/1244/tsnet">Tailscale's client</a>
-        as WebAssembly. Their traffic is WireGuard, relayed by this site, which cannot read it.
+        Each tab joins a <a href="https://github.com/juanfont/headscale">headscale</a> tailnet using
+        <a href="https://tailscale.com/kb/1244/tsnet">Tailscale (tsnet)</a> compiled to WebAssembly.
+        Traffic between tabs is end-to-end encrypted with WireGuard; this server only relays the
+        encrypted packets.
       </p>
 
       <p class="made">
@@ -187,8 +186,7 @@
         <a href="https://github.com/fzakaria/tabnet">GitHub</a>
       </p>
 
-      <!-- The path of the gate's build in the Nix store, where the gate
-           knows one (/api/session). -->
+      <!-- Nix store path of the running build, populated from /api/session -->
       <p class="made" id="build" hidden><code></code></p>
     </footer>
 

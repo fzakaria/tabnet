@@ -1,9 +1,8 @@
-// Board: a drawing every open tab shares.
+// Board: shared drawing canvas across all open tabs.
 //
-// Each tab is the keeper of the strokes its own member drew. A new
-// stroke is sent to every tab, and a tab that has just opened asks each
-// of the others for theirs. A stroke is attributed to whoever the
-// network says sent it or served it, so nobody can draw as someone else.
+// Each tab owns and serves its own user's strokes. New strokes are broadcast
+// to online peers, and newly opened tabs pull existing strokes from each peer.
+// Stroke ownership is derived from the sending/serving peer's verified login.
 
 import { bodyJSON } from "./tabnet.js";
 
@@ -11,17 +10,15 @@ const STROKE_PATH = "/board/stroke";
 const STROKES_PATH = "/board/strokes";
 const CLEAR_PATH = "/board/clear";
 
-// The limits on what one member may put on the board.
+// Per-user limits to bound memory and rendering work.
 const MAX_POINTS_PER_STROKE = 400;
 const MAX_STROKES_PER_MEMBER = 200;
 
-// A point is kept as whole numbers of canvas pixels.
 const LINE_WIDTH = 3;
 
 const HTTP_BAD_REQUEST = 400;
 
-// The colors members draw in. A member's color is chosen by their login,
-// so every tab draws the same member in the same color.
+// Deterministic per-login stroke colors.
 const COLORS = ["#0b6e4f", "#c2410c", "#1d4ed8", "#a21caf", "#b45309", "#0e7490", "#be123c"];
 
 function colorOf(login) {
@@ -32,8 +29,8 @@ function colorOf(login) {
   return COLORS[hash % COLORS.length];
 }
 
-// A stroke from a stranger, checked: a list of [x, y] pairs of numbers
-// on the canvas, and not too many of them. Returns null if it is not.
+// Validate and clamp a peer-supplied list of [x, y] canvas coordinates.
+// Returns null if invalid.
 function checkStroke(points, canvas) {
   if (!Array.isArray(points) || points.length === 0 || points.length > MAX_POINTS_PER_STROKE) {
     return null;
@@ -58,11 +55,10 @@ export function mountBoard(network) {
   const legend = document.getElementById("board-legend");
   const context = canvas.getContext("2d");
 
-  // Every member's strokes, by login. This tab's own are under its own
-  // login, and are the ones it serves.
+  // Strokes keyed by login. Local strokes under network.login are served to peers.
   const strokes = new Map();
 
-  // Draws the whole board from `strokes`.
+  // Redraw the full canvas and color legend from `strokes`.
   const draw = () => {
     context.clearRect(0, 0, canvas.width, canvas.height);
     context.lineWidth = LINE_WIDTH;
@@ -82,7 +78,6 @@ export function mountBoard(network) {
       }
     }
 
-    // Who has drawn, each beside their color.
     legend.replaceChildren();
     for (const [login, list] of strokes) {
       if (list.length === 0) {
@@ -95,37 +90,36 @@ export function mountBoard(network) {
     }
   };
 
-  // Adds strokes to a member's, within the member's limit.
+  // Append strokes for a user, keeping at most MAX_STROKES_PER_MEMBER.
   const add = (login, list) => {
     const kept = (strokes.get(login) ?? []).concat(list).slice(-MAX_STROKES_PER_MEMBER);
     strokes.set(login, kept);
     draw();
   };
 
-  // A stroke another member just drew.
+  // Receive a newly drawn stroke from a peer.
   network.route("POST", STROKE_PATH, (request) => {
     const points = checkStroke(bodyJSON(request).points, canvas);
     if (!points) {
-      return { status: HTTP_BAD_REQUEST, body: "not a stroke" };
+      return { status: HTTP_BAD_REQUEST, body: "invalid stroke" };
     }
 
     add(request.from.login, [points]);
     return null;
   });
 
-  // This tab's own strokes, for a tab that has just opened.
+  // Serve this tab's strokes to newly connected peers.
   network.route("GET", STROKES_PATH, () => ({ strokes: strokes.get(network.login) ?? [] }));
 
-  // Another member removed their strokes.
+  // Handle a peer clearing their strokes.
   network.route("POST", CLEAR_PATH, (request) => {
     strokes.delete(request.from.login);
     draw();
     return null;
   });
 
-  // Asks a member's tab for the strokes it keeps. What comes back is
-  // that member's, whatever it says, because their tab served it. A
-  // member with two tabs has two keepers, so the answers are added up.
+  // Fetch initial strokes from each newly seen peer. Results are attributed to
+  // peer.login and merged across multiple tabs belonging to the same user.
   const asked = new Set();
   const askPeers = async () => {
     for (const peer of network.peers) {
@@ -146,8 +140,7 @@ export function mountBoard(network) {
           .filter((points) => points !== null);
         add(peer.login, list);
       } catch {
-        // Their tab closed, or is not serving yet: the next status
-        // change asks again.
+        // Peer may not be serving yet; retry on the next status update.
         asked.delete(peer.addr);
       }
     }
@@ -155,7 +148,7 @@ export function mountBoard(network) {
   network.addEventListener("status", askPeers);
   askPeers();
 
-  // Drawing: a stroke is the pointer's path from press to release.
+  // Pointer drawing state.
   let current = null;
 
   const pointOf = (event) => {
@@ -176,7 +169,7 @@ export function mountBoard(network) {
     }
     current.push(pointOf(event));
 
-    // The stroke in progress is drawn over the board as it grows.
+    // Overlay the in-progress stroke on top of committed strokes.
     draw();
     context.strokeStyle = colorOf(network.login);
     context.beginPath();

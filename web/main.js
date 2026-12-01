@@ -1,6 +1,5 @@
-// The page: the door until the visitor has signed in, and the network
-// after. The apps are in their own files; this one starts the node,
-// draws who is online and switches between the apps.
+// Page entry point: shows sign-in doors until authenticated, then joins the
+// tailnet, renders online peers, and mounts the built-in apps.
 
 import { Network, getSession, signOut } from "./tabnet.js";
 import { mountPages } from "./pages.js";
@@ -10,15 +9,15 @@ import { mountBoard } from "./board.js";
 
 const PING_PATH = "/ping";
 
-// How often each member's round trip is timed.
+// Interval for measuring peer RTT.
 const PING_INTERVAL_MS = 10_000;
 
 const RUNNING_STATE = "Running";
 
-// The element that holds a door of each kind the gate may have.
+// DOM element ID for each door kind.
 const DOOR_ELEMENTS = { dev: "door-dev", github: "door-github", exe: "door-exe" };
 
-// A count on an app's tab of what arrived while another app was shown.
+// Unread counter badge for inactive app tabs.
 function makeBadge(element, app, isShown) {
   let count = 0;
 
@@ -38,8 +37,7 @@ function makeBadge(element, app, isShown) {
   };
 }
 
-// Shows the gate's doors: the sign-in control of each kind the gate has,
-// in the order the gate names them.
+// Show enabled sign-in controls in the order returned by the server.
 function showDoors(kinds) {
   const door = document.getElementById("door");
   door.hidden = false;
@@ -50,14 +48,13 @@ function showDoors(kinds) {
       continue;
     }
 
-    // Appending an element that is already in the page moves the
-    // element, so the controls end up in the gate's order.
+    // Re-appending moves existing DOM nodes into the server's preferred order.
     door.append(element);
     element.hidden = false;
   }
 }
 
-// Shows the network and starts everything on it.
+// Join the network and mount the main UI.
 async function showNetwork(session) {
   document.getElementById("network").hidden = false;
   document.getElementById("visitor").hidden = false;
@@ -81,7 +78,7 @@ async function showNetwork(session) {
     return;
   }
 
-  // The apps' tabs.
+  // App tab switcher.
   const tabs = [...document.querySelectorAll("#tabs [data-app]")];
   let shownApp = "pages";
   const isShown = (app) => app === shownApp;
@@ -104,8 +101,7 @@ async function showNetwork(session) {
     tab.addEventListener("click", () => showApp(tab.dataset.app));
   }
 
-  // Who is online. Picking a member fires "pick" on this target, which
-  // the Pages app listens for.
+  // Online peer list. Clicking a peer dispatches a "pick" event for Pages.
   const members = new EventTarget();
   const list = document.getElementById("members");
   const latencies = new Map();
@@ -115,7 +111,7 @@ async function showNetwork(session) {
     const peers = network.peers;
     list.replaceChildren();
 
-    // This tab first.
+    // List current tab first.
     const self = document.createElement("li");
     self.append(network.login);
     const you = document.createElement("span");
@@ -128,8 +124,7 @@ async function showNetwork(session) {
       const item = document.createElement("li");
       item.className = peer.addr === picked ? "peer selected" : "peer";
 
-      // A member with several tabs is listed once per tab, so the tab's
-      // own name is shown where it differs from the login.
+      // Show node hostname when a user has multiple tabs open.
       item.append(peer.login === peer.node ? peer.login : `${peer.login} (${peer.node})`);
 
       const latency = document.createElement("span");
@@ -152,13 +147,13 @@ async function showNetwork(session) {
     const address = network.status.self?.addr ?? "";
     status.textContent =
       network.status.state === RUNNING_STATE
-        ? `Your tab is ${address} on the network, as ${network.login}.`
-        : `The node is ${network.status.state.toLowerCase()}.`;
+        ? `Connected as ${network.login} (${address})`
+        : `Node status: ${network.status.state.toLowerCase()}`;
   };
   network.addEventListener("status", drawMembers);
   drawMembers();
 
-  // The round trip to each member, through the relay and back.
+  // Periodic RTT ping to each online peer.
   network.route("GET", PING_PATH, () => null);
   const ping = async () => {
     for (const peer of network.peers) {
@@ -181,8 +176,7 @@ async function showNetwork(session) {
   mountBoard(network);
 }
 
-// Shows which build of the gate is serving, at the foot of the page. A
-// gate built outside Nix names no build, and the line stays hidden.
+// Display the Nix store path in the footer when running a Nix build.
 function showBuild(build) {
   if (!build) {
     return;

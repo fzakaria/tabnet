@@ -1,14 +1,10 @@
-// Package web holds the site's files: the page, its scripts, and the
-// node built for the browser.
+// Package web embeds the static web UI and compiled WebAssembly node.
 package web
 
 import "embed"
 
-// Files are the page, its styles and its scripts. The node
-// (node.wasm.gz) and Go's loader for it (wasm_exec.js) are build
-// products that sit in this directory too, when they have been built:
-// `nix build` puts them here, and tools/build-node.sh does for a
-// checkout.
+// Files holds the web UI assets plus build artifacts (node.wasm.gz and
+// wasm_exec.js) populated by `nix build` or tools/build-node.sh.
 //
 //go:embed *
 var Files embed.FS

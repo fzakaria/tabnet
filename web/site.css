@@ -1,5 +1,4 @@
-/* The site's one stylesheet. Light by default, dark where the visitor's
-   system is. */
+/* Main stylesheet. Defaults to light mode, follows system dark mode. */
 
 :root {
   --ink: #1b1f24;
@@ -69,7 +68,7 @@ code {
   font-size: 0.9em;
 }
 
-/* The top line: the name, what the site is, and who is signed in. */
+/* Header bar */
 .brand {
   display: flex;
   align-items: baseline;
@@ -85,7 +84,7 @@ code {
   text-decoration: none;
 }
 
-/* The mark, sitting on the name's line. */
+/* Align mark icon with title text */
 .brand .name img {
   width: 1.5rem;
   height: 1.5rem;
@@ -172,7 +171,7 @@ textarea {
   margin-top: 0.5rem;
 }
 
-/* The line that says what the node is doing. */
+/* Node connection status line */
 .status {
   font-family: var(--mono);
   font-size: 0.85rem;
@@ -184,7 +183,7 @@ textarea {
   color: var(--warn);
 }
 
-/* Members on the left, the apps on the right. */
+/* Two-column layout: peer sidebar and app area */
 .columns {
   display: grid;
   grid-template-columns: 15rem 1fr;
@@ -232,7 +231,7 @@ textarea {
   font-weight: 400;
 }
 
-/* The apps' tabs. */
+/* App tab bar */
 .tabs {
   display: flex;
   gap: 0.25rem;
@@ -364,7 +363,7 @@ footer {
   font-size: 0.85rem;
 }
 
-/* Who made the site and which build of the gate is serving. */
+/* Footer attribution and Nix build path */
 footer .made {
   margin: 0.5rem 0 0;
   text-align: center;

@@ -1,19 +1,17 @@
-// Chat: a message goes from one tab to every tab that is open.
+// Chat: broadcasts messages directly to all open tabs.
 //
-// There is no server and no history. The name beside a message is the
-// one the network reported for its sender; the sender does not put a
-// name in the message at all.
+// No server storage or history. Sender names come from request.from.login
+// (verified by WhoIs) rather than the message payload.
 
 import { bodyJSON } from "./tabnet.js";
 
 const MESSAGE_PATH = "/chat/message";
 
-// The longest message, and how many the page keeps on screen.
+// Message length cap and scrollback limit.
 const MAX_MESSAGE_LENGTH = 500;
 const MAX_MESSAGES_SHOWN = 200;
 
-// The least time between two messages from one member. A message sooner
-// than that is refused.
+// Minimum interval between messages from the same sender.
 const MIN_INTERVAL_MS = 300;
 
 const HTTP_BAD_REQUEST = 400;
@@ -24,10 +22,10 @@ export function mountChat(network, badge) {
   const form = document.getElementById("chat-form");
   const input = document.getElementById("chat-text");
 
-  // When each member last sent a message, by login.
+  // Last message timestamp per sender login.
   const lastSent = new Map();
 
-  // Adds a message to the list, and keeps the list scrolled to its end.
+  // Append a message and scroll to the bottom.
   const append = (who, text, mine) => {
     const item = document.createElement("li");
     if (mine) {
@@ -47,19 +45,19 @@ export function mountChat(network, badge) {
     list.scrollTop = list.scrollHeight;
   };
 
-  // A message from another tab.
+  // Receive a message from a peer tab.
   network.route("POST", MESSAGE_PATH, (request) => {
     const login = request.from.login;
 
     const now = Date.now();
     if (now - (lastSent.get(login) ?? 0) < MIN_INTERVAL_MS) {
-      return { status: HTTP_TOO_MANY, body: "slow down" };
+      return { status: HTTP_TOO_MANY, body: "rate limited" };
     }
     lastSent.set(login, now);
 
     const text = bodyJSON(request).text;
     if (typeof text !== "string" || text.length === 0 || text.length > MAX_MESSAGE_LENGTH) {
-      return { status: HTTP_BAD_REQUEST, body: "not a message" };
+      return { status: HTTP_BAD_REQUEST, body: "invalid message" };
     }
 
     append(login, text, false);

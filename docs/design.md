@@ -1,197 +1,174 @@
 # Design
 
-tabnet is one program, the gate, with headscale as its child. This says
-how a tab becomes a node, where the names on requests come from, what
-was measured, and what is wrong with it.
+tabnet runs as a single server binary (`cmd/tabnet`, the gate) that supervises
+`headscale` as a child process. This doc covers how a browser tab joins the
+tailnet, where request identity comes from, performance measurements, and known
+limitations.
 
-## The pieces
+## Architecture
 
 ```
-the network's machine                           a browser
+server                                          browser
 ┌────────────────────────────────────┐          ┌──────────────────────────┐
-│ the gate (cmd/tabnet), one address │          │ tab                      │
+│ tabnet (cmd/tabnet), single origin │          │ tab                      │
 │                                    │  HTTPS   │                          │
-│   /            the page, the node  │◄────────►│  the page (web/)         │
-│   /door/...    the sign-in         │          │   └ apps: route, fetch   │
-│   /api/join    a key for one node  │          │                          │
-│                                    │ WebSocket│  the node (cmd/node):    │
-│   /ts2021 ──► headscale (child,    │◄────────►│   Tailscale's client as  │
-│               on loopback)         │          │   WebAssembly            │
-│   /derp       the relay            │◄────────►│                          │
+│   /            web UI, node.wasm   │◄────────►│  web UI (web/)           │
+│   /door/...    auth                │          │   └ apps: route, fetch   │
+│   /api/join    issue preauth key   │          │                          │
+│                                    │ WebSocket│  Wasm node (cmd/node):   │
+│   /ts2021 ──► headscale (child,    │◄────────►│   Tailscale tsnet        │
+│               loopback only)       │          │                          │
+│   /derp       DERP relay           │◄────────►│                          │
 └────────────────────────────────────┘ WebSocket└──────────────────────────┘
 ```
 
-Everything a tab talks to is behind the gate's one address. That keeps
-the page's requests same-origin, which headscale's key endpoint needs
-because it sends no CORS headers, and it fits a host that gives a
-machine one public HTTPS port, as exe.dev does.
+Everything a tab talks to lives behind one origin. That keeps browser fetches
+same-origin (headscale's `/key` endpoint doesn't send CORS headers) and works on
+hosts that expose only a single public HTTPS port, like exe.dev.
 
-## The door
+## Authentication (doors)
 
-A door (`internal/gate/door.go`) proves who a visitor is. A gate has
-one door or several, and there are three kinds:
+A `Door` (`internal/gate/door.go`) authenticates users. A gate can enable one or
+more doors:
 
-- `github` is OAuth's web flow with no scopes. The identity is the
-  account's login.
-- `exe` reads the two headers exe.dev's proxy adds for a visitor who
-  has signed in at exe.dev, sending the visitor there first if the
-  headers are missing. The identity is the email address. The door is
-  safe only where every request comes through that proxy.
-- `dev` takes whatever name is typed, and refuses to be constructed for
-  a public address.
+- `github`: standard GitHub OAuth web flow with no scopes; uses the GitHub login
+  as the identity.
+- `exe`: reads the identity headers added by exe.dev's reverse proxy,
+  redirecting through `/__exe.dev/login` first if they aren't present. Uses the
+  email address as the identity. Only safe when all traffic goes through
+  exe.dev's proxy.
+- `dev`: accepts any typed username. Refuses to initialize for non-loopback
+  URLs.
 
-Two doors must not give two people one login. An `exe` login is always
-an email address and a `github` login never has an `@`, and each door
-refuses an identity of the other's shape.
+Multiple doors must never collide on usernames. `exe` logins always contain `@`
+and `github` logins never do, and each door rejects identities shaped like the
+other.
 
-After the door, the gate holds the identity in a signed cookie. It
-keeps no table of sessions.
+After sign-in, the gate stores the identity in an HMAC-signed cookie instead of
+keeping server-side session state.
 
-## A tab becomes a node
+## Joining the tailnet
 
-The page posts to `/api/join`. The gate (`internal/gate/gate.go`):
+When the page posts to `/api/join`, the gate (`internal/gate/gate.go`):
 
-1. turns the login into a headscale user name. Headscale wants a letter
-   first and two characters at least, so `0day` becomes `x.0day`. No
-   door yields a login beginning with `x.`, so the escaped name cannot
-   be somebody's real one;
-2. counts the nodes that are online, and refuses past the limit for the
-   network or for this visitor;
-3. makes the user if headscale has none, and asks headscale for a key:
-   single-use, ephemeral, good for two minutes.
+1. Maps the login to a valid headscale username. Headscale requires at least 2
+   characters starting with an ASCII letter, so logins like `0day` are prefixed
+   as `x.0day`. Raw logins starting with `x.` are rejected so escaped names can't
+   collide with real ones.
+2. Counts online nodes and rejects the request if the global or per-user limit
+   is reached.
+3. Creates the headscale user if it doesn't exist and mints a single-use,
+   ephemeral preauth key valid for 2 minutes.
 
-The page hands the key to the node (`web/tabnet.js`, `cmd/node`). The
-node is `tsnet`, which compiles for `GOOS=js` unchanged. Three things
-had to be arranged around it:
+The page passes that key to the WebAssembly node (`web/tabnet.js`, `cmd/node`).
+Tailscale's `tsnet` compiles to `GOOS=js GOARCH=wasm` without patches, with
+three small workarounds:
 
-- tsnet checks that its state directory exists before it starts,
-  although an ephemeral node with an in-memory store writes nothing. Go
-  in a browser has a file system where every call fails, so the page
-  gives it one directory.
-- The build has the tag `ts_omit_logtail`. Without it tsnet wants log
-  files, and uploads the node's log to Tailscale.
-- A node in a browser times the relay by asking
-  `https://<host>/derp/probe`, whatever port and scheme the relay has.
-  A gate on a port of a developer's machine is not there, so the node's
-  program sends those requests to the gate's own address
-  (`internal/node/probe.go`).
+- `tsnet` stats its state directory on startup even when using an in-memory
+  store. Go's default browser FS (`wasm_exec.js`) fails every call, so
+  `web/tabnet.js` stubs `stat`/`lstat` for `/tabnet`.
+- The Wasm binary is built with `-tags ts_omit_logtail` so `tsnet` doesn't try
+  to write log files or upload logs to Tailscale.
+- Browser nodes probe DERP latency via `https://<host>/derp/probe`, ignoring
+  custom ports and plain `http://`. In local dev this fails and triggers CSP
+  errors, so `internal/node/probe.go` rewrites `/derp/` probe requests to match
+  the control URL's scheme and host.
 
-The node's key is made in the tab and lives in the tab's memory. A
-reload is a new node with a new address.
+Node keys are generated in tab memory and never persisted. Reloading the tab
+creates a new node with a new tailnet IP.
 
-## Where the name on a request comes from
+## Request identity
 
-A request from Bob's tab to Alice's is plain HTTP to Alice's address on
-the network, port 80. Underneath, it is WireGuard between the two nodes'
-keys. Alice's node accepts a packet from Bob's address only if it was
-encrypted with the key headscale lists for that address, and headscale
-lists that key under the user the gate created when Bob signed in.
+When Bob's tab fetches from Alice's tab, it sends plain HTTP to Alice's tailnet
+IP on port 80. Underneath, WireGuard encrypts packets between the two nodes'
+keys. Alice's node only accepts packets from Bob's IP if they were encrypted
+with the key headscale published for that IP, and headscale tied that key to the
+user the gate created when Bob signed in.
 
-So when Alice's node asks itself who owns the source address (`WhoIs`),
-the answer is the login Bob proved at the door. `cmd/node` attaches it
-to the request as `from` before the page's handler runs. Bob's page has
-no way to set it.
+When Alice's node runs `WhoIs` on the source address, it gets Bob's login.
+`cmd/node` attaches that as `request.from` before invoking the JS route handler.
+Bob's tab can't forge it.
 
-What this rests on:
+Trust boundaries:
 
-- **The gate.** Whoever runs the gate can make a key for any name. The
-  network's names are exactly as good as its operator and its door.
-- **Headscale.** It tells each node which key belongs to which user.
-  Tailscale has Tailnet Lock for not having to trust the coordination
-  server; tabnet does not use it.
+- **The gate:** whoever operates the gate can mint keys for any user, so
+  identities are only as trustworthy as the operator and enabled doors.
+- **Headscale:** maps node public keys to users. tabnet does not use Tailnet
+  Lock.
 
-## The relay
+## Relay
 
-Browsers have no UDP and cannot accept connections, so the usual
-Tailscale path, two nodes finding each other directly, never happens.
-Every packet goes through the relay (`internal/relay`), which is
-Tailscale's DERP server reached over a WebSocket.
+Browsers have no UDP sockets and can't accept inbound connections, so direct
+peer-to-peer WireGuard connections never happen. All packets flow through the
+embedded DERP server (`internal/relay`) over WebSockets.
 
-The relay sees which node sends to which and how many bytes. It does
-not see content: packets are encrypted between the nodes. It asks
-headscale about each node that connects and carries nothing for a node
-headscale does not know.
+The relay sees source/destination node keys and byte counts, not payloads. It
+verifies connecting nodes against headscale's `/verify` endpoint and refuses
+unknown nodes. Tailscale's public DERP servers are disabled; the DERP map lists
+only the gate itself.
 
-No relay of Tailscale's is used. Headscale's relay map names one
-region, the gate.
+## Apps
 
-## The apps
+Each built-in app (`web/*.js`) exercises a different communication pattern on
+top of `route` and `fetch`:
 
-An app registers routes and makes requests (`web/tabnet.js`). The four
-on the site were written to different shapes of the same idea:
+- **Pages**: simple request/response personalized by `request.from.login`.
+- **Chat**: fan-out broadcast to all online tabs, with no history.
+- **Drop**: two-step pull transfer. The sender posts metadata (`id`, `name`,
+  `size`); only if the recipient accepts does their tab fetch the bytes back
+  from the sender. Both sides validate `request.from.addr` against the offer so
+  third parties can't claim or cancel someone else's transfer.
+- **Board**: distributed state. Each tab stores its own strokes and serves them
+  on `GET /board/strokes` when new tabs join. Attribution comes from the
+  serving/sending tab's identity.
 
-- **Pages** is request and response. The response depends on who asks.
-- **Chat** is one tab telling all the others. Nobody holds the history.
-- **Drop** is an offer and then a fetch in the other direction. The
-  sender's tab offers a name and a size. If the receiving member
-  accepts, their tab fetches the file from the sender's tab, so a tab
-  never holds a file its member did not ask for. Each tab checks the
-  address a request came from against the offer.
-- **Board** is state spread over the tabs: each keeps its own member's
-  strokes, and a new tab asks every other for theirs. A stroke fetched
-  from Alice's tab is Alice's because her tab served it.
+All incoming data is treated as untrusted. Apps enforce size, count, and rate
+limits, render text via `textContent`, and display fetched pages inside a
+sandboxed `iframe` with a strict `default-src 'none'` CSP.
 
-Everything a tab receives is a stranger's. The apps bound what they
-accept (message length and rate, file size and count, points per
-stroke), write names and text with `textContent`, and show a fetched
-page in a sandboxed frame under a policy that loads nothing.
+## Measurements
 
-## Measured
+Local loopback (16-core desktop, two headless Chromium instances, gate on
+localhost):
 
-On one machine, a 16-core desktop, with two headless Chromium browsers
-and the gate on loopback. None of this says anything about a real
-network.
+- Wasm binary: 37 MB uncompressed, 8.4 MB gzipped.
+- `GET /ping` round trip via DERP: 3–4 ms.
+- 300 KB file transfer via Drop: under 4 s.
+- `TestTwoNodes` (real headscale + two nodes + relayed fetch): 5–11 s, mostly
+  node registration.
 
-- The node is 37 MB of WebAssembly, 8.4 MB compressed, which is what a
-  visitor downloads.
-- A round trip between two tabs, `GET /ping` through the relay and
-  back, took 3 to 4 ms.
-- A 300 KB file went from one tab to the other in under 4 s. The time
-  was not measured more closely than that.
-- The test that joins two nodes to a real headscale and fetches across
-  the relay takes 5 to 11 s, most of it the two joins.
+Deployed on `tabnet.exe.xyz` (2-vCPU exe.dev VM, two headless Chromium instances
+on one desktop):
 
-On the deployment at tabnet.exe.xyz, an exe.dev machine with 2 CPUs,
-with two headless Chromium browsers on one desktop:
+- exe.dev's proxy forwards both the headscale and DERP WebSockets. Both tabs
+  joined in ~5 s from page load.
+- `GET /ping` round trip: 81 ms.
+- 2 MB file transfer via Drop: ~7 s.
+- Idle server RSS (gate + headscale, 0 tabs): 28 MB.
 
-- exe.dev's proxy carries both WebSockets, the one to headscale and the
-  one to the relay. Two tabs joined about 5 s after their pages opened.
-- A round trip between the two tabs took 81 ms.
-- A 2 MB file went from one tab to the other in about 7 s.
-- The gate and headscale together held 28 MB of memory with nobody
-  joined.
+Maximum concurrent tab capacity has not been benchmarked.
 
-How many tabs one gate holds has not been measured.
+## Known limitations
 
-## What is wrong with it
-
-- **Every node learns of every other.** Headscale sends each node the
-  full list of members and every change to it, so the work grows with
-  the square of the count. `MAX_NODES` is 200 for that reason, and the
-  number is a guess. A large network needs a coordination server that
-  shows a node only the members it talks to.
-- **Every member sees every other's login**, and with the `exe` door,
-  their email address. One name is shown to every app. A network for
-  strangers would want a different name per app.
-- **The node's key is in the page.** A script injected into the page
-  could use the node as its member. The page's content policy allows no
-  script but the site's own, and that policy is the only thing in the
-  way.
-- **Every byte is relayed**, through the gate's one machine, which pays
-  for the bandwidth and is the bottleneck.
-- **Nothing persists.** A tab that closes takes its page, its inbox and
-  its strokes with it. That is the design, and it rules out anything
-  that has to be there tomorrow.
-- **The node runs on the page's main thread.** WireGuard and a TCP
-  stack share it with the page, and a large transfer makes the page
-  stutter.
-- **A request or a response is at most 32 MB**, held whole in memory on
-  both sides. There is no streaming across the boundary between the
-  node and the page.
-- **Closing a node hangs** when the node is set to use the relay only,
-  outside a browser (tailscale v1.106.1). The test leaves its nodes
-  open for that reason. In a browser, closing the tab is the close.
-- **Two of the doors have not met the real thing.** The `exe` door has
-  not been used with a sign-in through exe.dev's proxy: the check of
-  the deployment below signed its two tabs in with sessions made on the
-  machine. The `github` door has only met a fake GitHub in its test.
+- **O(n²) peer updates.** Headscale pushes the full peer list and every change
+  to every node. `MAX_NODES` defaults to 200 as a conservative cap. Scaling
+  further would require a coordination server with scoped peer visibility.
+- **Shared global identity.** Every online user sees everyone else's login (or
+  email address with the `exe` door) across all apps.
+- **Node keys live in page memory.** Any XSS vulnerability would let injected
+  script act as the signed-in node; the page's CSP is the main defense.
+- **All traffic is relayed.** Every byte goes through the single gate server,
+  which pays the bandwidth cost and is the throughput bottleneck.
+- **No persistence.** Closing a tab drops its page, received files, and board
+  strokes. That's by design, though it rules out persistent apps.
+- **Main-thread execution.** The Wasm node (WireGuard + netstack TCP) runs on
+  the page's main thread, so large transfers can cause UI jank.
+- **32 MB body cap, no streaming.** Request and response bodies are buffered in
+  memory across the Go/JS boundary.
+- **`tsnet.Server.Close` hangs in relay-only mode** outside the browser
+  (tailscale v1.106.1). `TestTwoNodes` leaves its test nodes open until process
+  exit; in browsers, closing the tab tears everything down.
+- **Limited live auth testing.** The `exe` door hasn't been exercised through a
+  live exe.dev proxy login yet (deployment testing used locally minted session
+  cookies), and the `github` door has only been tested against a mock OAuth
+  server.
