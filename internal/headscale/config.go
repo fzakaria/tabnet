@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -42,6 +43,14 @@ const (
 	noiseKeyFile = "noise_private.key"
 	apiKeyFile   = "headscale.apikey"
 
+	// maxSocketPath is the longest path a Unix socket may have on the
+	// systems the gate runs on, less the terminating byte.
+	maxSocketPath = 103
+
+	// shortSocketPattern names the temporary directory the socket goes in
+	// when the data directory's path is too long for one.
+	shortSocketPattern = "tabnet-"
+
 	// Ports a URL has when it names none.
 	httpsPort = "443"
 	httpPort  = "80"
@@ -70,6 +79,27 @@ type Config struct {
 
 	// Logf receives headscale's output. Nil discards it.
 	Logf func(format string, args ...any)
+
+	// socketPath is where headscale's own command reaches it. Start sets
+	// it, with socketPathFor.
+	socketPath string
+}
+
+// socketPathFor is the path of headscale's socket for a data directory:
+// in the directory when the path is short enough to be a socket's, and
+// otherwise in a temporary directory with a short name. A data directory
+// deep in a tree would else stop headscale from starting.
+func socketPathFor(dir string) (string, error) {
+	inDir := filepath.Join(dir, socketFile)
+	if len(inDir) <= maxSocketPath {
+		return inDir, nil
+	}
+
+	short, err := os.MkdirTemp("", shortSocketPattern)
+	if err != nil {
+		return "", fmt.Errorf("headscale: %w", err)
+	}
+	return filepath.Join(short, socketFile), nil
 }
 
 // Username is the headscale user name of a sign-in's login. Headscale
@@ -125,7 +155,7 @@ func (c Config) render(metricsAddr, grpcAddr string) string {
 		"metrics_listen_addr: " + metricsAddr,
 		"grpc_listen_addr: " + grpcAddr,
 		"grpc_allow_insecure: false",
-		"unix_socket: " + filepath.Join(c.Dir, socketFile),
+		"unix_socket: " + c.socketPath,
 		`unix_socket_permission: "0700"`,
 		"noise:",
 		"  private_key_path: " + filepath.Join(c.Dir, noiseKeyFile),

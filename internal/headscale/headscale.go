@@ -113,6 +113,10 @@ func Start(ctx context.Context, config Config) (*Server, error) {
 		return nil, err
 	}
 
+	if config.socketPath, err = socketPathFor(config.Dir); err != nil {
+		return nil, err
+	}
+
 	// The configuration and the relay map it names.
 	relayMap, err := renderRelayMap(config.PublicURL)
 	if err != nil {

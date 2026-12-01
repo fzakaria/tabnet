@@ -53,6 +53,7 @@ func TestRenderConfig(t *testing.T) {
 		PublicURL:  "https://tabnet.example",
 		Dir:        "/var/lib/tabnet",
 		ListenAddr: "127.0.0.1:18080",
+		socketPath: "/var/lib/tabnet/headscale.sock",
 	}
 
 	rendered := config.render("127.0.0.1:18081", "127.0.0.1:18082")
@@ -93,5 +94,24 @@ func TestRenderRelayMap(t *testing.T) {
 				t.Errorf("relay map of %q lacks %q:\n%s", c.publicURL, want, rendered)
 			}
 		}
+	}
+}
+
+// TestSocketPathFor checks where headscale's socket goes: in the data
+// directory when that path can be a socket's, and somewhere short when
+// the data directory is too deep for one.
+func TestSocketPathFor(t *testing.T) {
+	short, err := socketPathFor("/var/lib/tabnet")
+	if err != nil || short != "/var/lib/tabnet/headscale.sock" {
+		t.Errorf("socketPathFor of a short directory = %q, %v", short, err)
+	}
+
+	deep := "/" + strings.Repeat("a-long-directory-name/", 8)
+	long, err := socketPathFor(deep)
+	if err != nil {
+		t.Fatalf("socketPathFor of a deep directory: %v", err)
+	}
+	if len(long) > maxSocketPath || strings.HasPrefix(long, deep) {
+		t.Errorf("socketPathFor of a deep directory = %q", long)
 	}
 }
