@@ -18,6 +18,7 @@ import (
 
 	"tailscale.com/client/local"
 	"tailscale.com/envknob"
+	"tailscale.com/ipn"
 	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/ipn/store/mem"
 	"tailscale.com/tsnet"
@@ -41,6 +42,12 @@ type Config struct {
 
 	// Dir is required by tsnet on startup even though state is kept in memory.
 	Dir string
+
+	// Store keeps the node's state, its keys among them. A node started
+	// over a store that already holds a node's state is that node again,
+	// with the address it had. Nil keeps the state in memory, and every
+	// start is then a new node.
+	Store ipn.StateStore
 
 	// Logf receives tsnet logs; nil discards output.
 	Logf func(format string, args ...any)
@@ -91,13 +98,28 @@ func Start(ctx context.Context, cfg Config) (*Node, error) {
 	// and its log names the members it meets, so no build uploads one.
 	envknob.SetNoLogsNoSupport()
 
+	// A node whose state is kept only in memory tells the client that the
+	// node is ephemeral. The client then logs the node out when the node
+	// is closed, which removes the node from the network at once.
+	//
+	// A node with a store of its own must not say so: the store is there
+	// for the node to come back, and logging out would throw the node's
+	// place away. The network still removes such a node once it has been
+	// gone a while, because the key the gate gives is for an ephemeral
+	// node, and that is the network's decision whatever the client says.
+	store := cfg.Store
+	ephemeral := store == nil
+	if store == nil {
+		store = new(mem.Store)
+	}
+
 	server := &tsnet.Server{
 		ControlURL: cfg.ControlURL,
 		AuthKey:    cfg.AuthKey,
 		Hostname:   cfg.Hostname,
 		Dir:        cfg.Dir,
-		Store:      new(mem.Store),
-		Ephemeral:  true,
+		Store:      store,
+		Ephemeral:  ephemeral,
 		Logf:       cfg.Logf,
 		UserLogf:   cfg.Logf,
 	}
