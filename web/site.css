@@ -279,11 +279,13 @@ textarea {
   font-size: 0.9rem;
 }
 
-.members li.peer {
+.members li.peer,
+.members li.own {
   cursor: pointer;
 }
 
 .members li.peer:hover,
+.members li.own:hover,
 .members li.selected {
   background: var(--panel);
   outline: 1px solid var(--rule);
@@ -426,6 +428,14 @@ footer {
   border-top: 1px solid var(--rule);
   color: var(--faint);
   font-size: 0.85rem;
+  text-align: center;
+}
+
+/* Lines short enough that a centered paragraph wraps evenly. */
+footer p {
+  max-width: 40rem;
+  margin-left: auto;
+  margin-right: auto;
 }
 
 /* Footer attribution and Nix build path */

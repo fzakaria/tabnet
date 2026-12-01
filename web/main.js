@@ -14,6 +14,10 @@ const PING_INTERVAL_MS = 10_000;
 
 const RUNNING_STATE = "Running";
 
+// What the picked member is when the member is this tab itself. Every
+// other pick is a peer's address, which is never this word.
+const OWN_TAB = "own";
+
 // DOM element ID for each door kind.
 const DOOR_ELEMENTS = { dev: "door-dev", github: "door-github", exe: "door-exe" };
 
@@ -101,7 +105,8 @@ async function showNetwork(session) {
     tab.addEventListener("click", () => showApp(tab.dataset.app));
   }
 
-  // Online peer list. Clicking a peer dispatches a "pick" event for Pages.
+  // Online peer list. Clicking a peer dispatches a "pick" event for Pages,
+  // and clicking this tab's own row dispatches "pick-own".
   const members = new EventTarget();
   const list = document.getElementById("members");
   const latencies = new Map();
@@ -111,13 +116,21 @@ async function showNetwork(session) {
     const peers = network.peers;
     list.replaceChildren();
 
-    // List current tab first.
+    // List current tab first. Clicking the row shows this tab's own page
+    // the way its member sees the page.
     const self = document.createElement("li");
+    self.className = picked === OWN_TAB ? "own selected" : "own";
     self.append(network.login);
     const you = document.createElement("span");
     you.className = "self";
     you.textContent = "you";
     self.append(you);
+    self.addEventListener("click", () => {
+      picked = OWN_TAB;
+      drawMembers();
+      showApp("pages");
+      members.dispatchEvent(new Event("pick-own"));
+    });
     list.append(self);
 
     for (const peer of peers) {

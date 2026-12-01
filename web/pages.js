@@ -107,9 +107,11 @@ export function mountPages(network, members) {
     saved.textContent = "Saved.";
   });
 
-  document.getElementById("page-preview").addEventListener("click", () => {
+  // Show this tab's own page when its member picks their own name. The
+  // page is rendered here and not fetched: the visitor is the member.
+  members.addEventListener("pick-own", () => {
     const html = render(source.value, network.login, network.login);
-    show(`Preview of your page${remarksOn(html)}`, html);
+    show(`Your page, as you see it${remarksOn(html)}`, html);
   });
 
   // Fetch a peer's page when selected from the online list.
