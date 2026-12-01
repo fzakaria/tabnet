@@ -1,0 +1,27 @@
+# The gate: the site, the door, the relay, and headscale as its child.
+# The variables are written by setup.sh to /etc/tabnet/env. A GitHub
+# door reads its OAuth app from /etc/tabnet/github.env, which setup.sh
+# never writes: its two lines are secrets of whoever owns the machine.
+[Unit]
+Description=tabnet, a private network whose members are browser tabs
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+EnvironmentFile=/etc/tabnet/env
+EnvironmentFile=-/etc/tabnet/github.env
+ExecStart=/opt/tabnet/bin/tabnet \
+  --headscale /opt/tabnet/bin/headscale \
+  --data /var/lib/tabnet \
+  --listen ${LISTEN} \
+  --public-url ${PUBLIC_URL} \
+  --door ${DOOR} \
+  --max-nodes ${MAX_NODES} \
+  --max-nodes-per-user ${MAX_NODES_PER_USER}
+Restart=always
+RestartSec=2
+# Every node holds two connections: one to headscale, one to the relay.
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
