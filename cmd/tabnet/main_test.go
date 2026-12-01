@@ -393,3 +393,42 @@ func TestReloadKeepsNode(t *testing.T) {
 	}
 	closeNode(t, third)
 }
+
+// TestSiteNamesItsPicture checks what a link preview reads from the page: the
+// picture's whole address, which the page cannot know until the gate is told
+// its public address. It asks the site's files for the page as a gate at one
+// address, looks for that address in the tags a preview reads, and asks for
+// the picture itself.
+func TestSiteNamesItsPicture(t *testing.T) {
+	// A trailing slash on the public address must not double up.
+	files, err := siteFiles("https://tabnet.example/")
+	if err != nil {
+		t.Fatalf("siteFiles: %v", err)
+	}
+
+	page := httptest.NewRecorder()
+	files.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "/", nil))
+	if page.Code != http.StatusOK {
+		t.Fatalf("the page = %d", page.Code)
+	}
+
+	body := page.Body.String()
+	for _, want := range []string{
+		`property="og:image" content="https://tabnet.example/card.png"`,
+		`property="og:url" content="https://tabnet.example/"`,
+		`name="twitter:card" content="summary_large_image"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the page has no %s", want)
+		}
+	}
+	if strings.Contains(body, publicURLPlaceholder) {
+		t.Error("the page still has the placeholder for the public address")
+	}
+
+	picture := httptest.NewRecorder()
+	files.ServeHTTP(picture, httptest.NewRequest(http.MethodGet, "/card.png", nil))
+	if picture.Code != http.StatusOK || picture.Header().Get("Content-Type") != "image/png" {
+		t.Errorf("the picture = %d, %q", picture.Code, picture.Header().Get("Content-Type"))
+	}
+}

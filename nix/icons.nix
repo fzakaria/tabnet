@@ -1,8 +1,17 @@
-# `nix run .#icons`: regenerate checked-in PNG icons and docs/img/mark.svg from web/mark.svg.
+# `nix run .#icons`: regenerate checked-in PNG icons, docs/img/mark.svg and the
+# link preview picture (tools/card.py) from web/mark.svg.
 { pkgs }:
+let
+  # The card's letters are Inter's, which the drawing has to be able to find
+  # whatever fonts the machine has.
+  fonts = pkgs.makeFontsConf { fontDirectories = [ pkgs.inter ]; };
+in
 pkgs.writeShellApplication {
   name = "tabnet-icons";
-  runtimeInputs = [ pkgs.librsvg ];
+  runtimeInputs = [
+    pkgs.librsvg
+    pkgs.python3
+  ];
   text = ''
     if [ ! -f web/mark.svg ]; then
       echo "run this from the repository root" >&2
@@ -23,6 +32,12 @@ pkgs.writeShellApplication {
     mkdir -p docs/img
     cp web/mark.svg docs/img/mark.svg
 
-    ls -l web/icon-*.png docs/img/mark.svg
+    # The picture a link to the site is shown with.
+    card=$(mktemp --suffix=.svg)
+    python3 ${../tools/card.py} --mark web/mark.svg --out "$card"
+    FONTCONFIG_FILE=${fonts} rsvg-convert "$card" --output web/card.png
+    rm "$card"
+
+    ls -l web/icon-*.png web/card.png docs/img/mark.svg
   '';
 }

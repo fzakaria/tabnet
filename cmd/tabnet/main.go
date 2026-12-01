@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io/fs"
 	"log"
 	"net/http"
@@ -46,6 +48,13 @@ const (
 	// Embedded Wasm binary filename and public URL path.
 	nodeFile = "node.wasm.gz"
 	nodePath = "/node.wasm"
+
+	// pageFile is the embedded page and pagePath where the page is served.
+	// publicURLPlaceholder is what the page has where the gate's public
+	// address goes.
+	pageFile             = "index.html"
+	pagePath             = "/"
+	publicURLPlaceholder = "{{PUBLIC_URL}}"
 
 	// Excluded from static serving (web/embed.go sits in the embedded FS).
 	goSourceSuffix = ".go"
@@ -156,7 +165,7 @@ func start(ctx context.Context, opts options) (*network, error) {
 		return nil, err
 	}
 
-	files, err := siteFiles()
+	files, err := siteFiles(opts.publicURL)
 	if err != nil {
 		return nil, err
 	}
@@ -268,11 +277,23 @@ func loadSessionKey(path string) ([]byte, error) {
 
 // siteFiles serves embedded static assets, returning node.wasm pre-compressed
 // with gzip.
-func siteFiles() (http.Handler, error) {
+//
+// The page is served with the gate's public address filled in. A link
+// preview reads the address of the page's picture from the page and takes
+// only a whole address, which the page cannot hold until the gate is told
+// where it is.
+func siteFiles(publicURL string) (http.Handler, error) {
 	node, err := fs.ReadFile(web.Files, nodeFile)
 	if err != nil {
 		return nil, fmt.Errorf("missing embedded wasm node (%s): %w", nodeFile, err)
 	}
+
+	template, err := fs.ReadFile(web.Files, pageFile)
+	if err != nil {
+		return nil, fmt.Errorf("missing embedded page (%s): %w", pageFile, err)
+	}
+	address := html.EscapeString(strings.TrimRight(publicURL, "/"))
+	page := bytes.ReplaceAll(template, []byte(publicURLPlaceholder), []byte(address))
 
 	static := http.FileServerFS(web.Files)
 
@@ -281,6 +302,10 @@ func siteFiles() (http.Handler, error) {
 		w.Header().Set("Cache-Control", "no-cache")
 
 		switch {
+		case r.URL.Path == pagePath:
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Write(page)
+
 		case r.URL.Path == nodePath:
 			w.Header().Set("Content-Type", "application/wasm")
 			w.Header().Set("Content-Encoding", "gzip")
