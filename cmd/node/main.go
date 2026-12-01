@@ -85,6 +85,15 @@ func start(config js.Value) (any, error) {
 		envknob.Setenv(derpPlainKnob, "true")
 	}
 
+	// The node times the relay with requests Go's default client makes,
+	// to an address that leaves out the gate's port and assumes TLS.
+	// The requests are sent to the gate's own address.
+	probes, err := node.ProbeTransport(controlURL, http.DefaultTransport)
+	if err != nil {
+		return nil, err
+	}
+	http.DefaultClient.Transport = probes
+
 	logf := func(format string, args ...any) {}
 	if config.Get("verbose").Truthy() {
 		logf = func(format string, args ...any) { fmt.Printf(format+"\n", args...) }

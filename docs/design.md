@@ -56,8 +56,8 @@ The page posts to `/api/join`. The gate (`internal/gate/gate.go`):
    single-use, ephemeral, good for two minutes.
 
 The page hands the key to the node (`web/tabnet.js`, `cmd/node`). The
-node is `tsnet`, which compiles for `GOOS=js` unchanged. Two things had
-to be arranged around it:
+node is `tsnet`, which compiles for `GOOS=js` unchanged. Three things
+had to be arranged around it:
 
 - tsnet checks that its state directory exists before it starts,
   although an ephemeral node with an in-memory store writes nothing. Go
@@ -65,6 +65,11 @@ to be arranged around it:
   gives it one directory.
 - The build has the tag `ts_omit_logtail`. Without it tsnet wants log
   files, and uploads the node's log to Tailscale.
+- A node in a browser times the relay by asking
+  `https://<host>/derp/probe`, whatever port and scheme the relay has.
+  A gate on a port of a developer's machine is not there, so the node's
+  program sends those requests to the gate's own address
+  (`internal/node/probe.go`).
 
 The node's key is made in the tab and lives in the tab's memory. A
 reload is a new node with a new address.
