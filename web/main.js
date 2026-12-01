@@ -1,7 +1,7 @@
 // Page entry point: shows sign-in doors until authenticated, then joins the
 // tailnet, renders online peers, and mounts the built-in apps.
 
-import { Network, getSession, signOut } from "./tabnet.js";
+import { Network, getSession, labelOf, signOut } from "./tabnet.js";
 import { mountPages } from "./pages.js";
 import { mountChat } from "./chat.js";
 import { mountDrop } from "./drop.js";
@@ -112,6 +112,13 @@ async function showNetwork(session) {
   const latencies = new Map();
   let picked = "";
 
+  // What this tab is listed as, which is what the other tabs list it as.
+  // Until the node has reported its own name, that is the login alone.
+  const ownLabel = () => {
+    const self = network.status.self;
+    return self?.node ? labelOf(self) : network.login;
+  };
+
   const drawMembers = () => {
     const peers = network.peers;
     list.replaceChildren();
@@ -120,7 +127,7 @@ async function showNetwork(session) {
     // the way its member sees the page.
     const self = document.createElement("li");
     self.className = picked === OWN_TAB ? "own selected" : "own";
-    self.append(network.login);
+    self.append(ownLabel());
     const you = document.createElement("span");
     you.className = "self";
     you.textContent = "you";
@@ -138,7 +145,7 @@ async function showNetwork(session) {
       item.className = peer.addr === picked ? "peer selected" : "peer";
 
       // Show node hostname when a user has multiple tabs open.
-      item.append(peer.login === peer.node ? peer.login : `${peer.login} (${peer.node})`);
+      item.append(labelOf(peer));
 
       const latency = document.createElement("span");
       latency.className = "latency";
@@ -160,7 +167,7 @@ async function showNetwork(session) {
     const address = network.status.self?.addr ?? "";
     status.textContent =
       network.status.state === RUNNING_STATE
-        ? `Connected as ${network.login} (${address})`
+        ? `Connected as ${ownLabel()} at ${address}`
         : `Node status: ${network.status.state.toLowerCase()}`;
   };
   network.addEventListener("status", drawMembers);

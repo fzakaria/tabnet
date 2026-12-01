@@ -159,6 +159,15 @@ export function bodyJSON(message) {
   return JSON.parse(bodyText(message));
 }
 
+// The name a member's tab is listed under: the login, and the tab's own
+// node name beside it where the two differ. They differ when a member has
+// several tabs open, since each tab is a node and the nodes need names of
+// their own. Every tab uses this for itself as well as for the others, so
+// that a tab is called the same thing wherever it is listed.
+export function labelOf(member) {
+  return member.login === member.node ? member.login : `${member.login} (${member.node})`;
+}
+
 // Stub fs.stat/fs.lstat so tsnet sees STATE_DIR as an existing directory.
 // wasm_exec.js fails all FS calls by default; tsnet checks its state dir on
 // startup even when using an in-memory store.

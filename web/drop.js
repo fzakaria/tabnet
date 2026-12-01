@@ -13,7 +13,7 @@
 // Both sides verify request.from.addr against the offer's peer address so a
 // third party who guesses or sees an offer ID can't claim or cancel it.
 
-import { bodyJSON } from "./tabnet.js";
+import { bodyJSON, labelOf } from "./tabnet.js";
 
 const OFFER_PATH = "/drop/offer";
 const TAKE_PATH = "/drop/take";
@@ -98,11 +98,6 @@ function readObject(request) {
 // Validate a peer-supplied offer ID.
 function isId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_ID_LENGTH;
-}
-
-// Display label for a peer; include node name if the user has multiple tabs.
-function labelOf(peer) {
-  return peer.login === peer.node ? peer.login : `${peer.login} (${peer.node})`;
 }
 
 // Create a list row action button.
