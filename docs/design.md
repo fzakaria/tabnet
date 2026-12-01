@@ -112,7 +112,11 @@ on the site were written to different shapes of the same idea:
 
 - **Pages** is request and response. The response depends on who asks.
 - **Chat** is one tab telling all the others. Nobody holds the history.
-- **Drop** is one large request to one tab.
+- **Drop** is an offer and then a fetch in the other direction. The
+  sender's tab offers a name and a size. If the receiving member
+  accepts, their tab fetches the file from the sender's tab, so a tab
+  never holds a file its member did not ask for. Each tab checks the
+  address a request came from against the offer.
 - **Board** is state spread over the tabs: each keeps its own member's
   strokes, and a new tab asks every other for theirs. A stroke fetched
   from Alice's tab is Alice's because her tab served it.

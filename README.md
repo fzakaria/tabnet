@@ -43,7 +43,8 @@ it.
 | Pages | every member serves one page from their tab, which greets whoever |
 |       | fetches it by name                                                |
 | Chat  | a message goes from your tab to every open tab                    |
-| Drop  | a file goes from your tab to one member's tab                     |
+| Drop  | a file offered to one member, which leaves your tab if they       |
+|       | accept                                                            |
 | Board | a drawing made of the strokes each tab keeps and tells the others |
 
 4. Close the tab to leave. The node is gone from the network about a

@@ -123,22 +123,31 @@
             </form>
           </div>
 
-          <!-- Drop: a file from one tab to another. -->
+          <!-- Drop: a file from one tab to another, if the other wants it. -->
           <div class="app" id="app-drop" hidden>
             <p class="note">
-              Send a file to one member. It goes from your tab to theirs and is held in their tab's
-              memory until they save it or close the tab. The limit is 16 MB.
+              Offer a file to one member. They see its name and size, and the file leaves your tab
+              only if they accept. An accepted file is held in their tab's memory until they save it
+              or close the tab. The limit is 16 MB.
             </p>
             <form class="row" id="drop-form">
               <select id="drop-to" required></select>
               <input type="file" id="drop-file" required />
-              <button type="submit">Send</button>
+              <button type="submit">Offer</button>
             </form>
             <p class="note" id="drop-result"></p>
+
+            <h3>Offered to you</h3>
+            <ul class="inbox" id="offers"></ul>
+            <p class="note" id="offers-empty">Nothing yet.</p>
 
             <h3>Received</h3>
             <ul class="inbox" id="inbox"></ul>
             <p class="note" id="inbox-empty">Nothing yet.</p>
+
+            <h3>Your offers</h3>
+            <ul class="inbox" id="outgoing"></ul>
+            <p class="note" id="outgoing-empty">None.</p>
           </div>
 
           <!-- Board: a drawing every open tab shares. -->
