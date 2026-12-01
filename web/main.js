@@ -43,8 +43,8 @@ function makeBadge(element, app, isShown) {
 
 // Show enabled sign-in controls in the order returned by the server.
 function showDoors(kinds) {
-  const door = document.getElementById("door");
-  door.hidden = false;
+  document.getElementById("door").hidden = false;
+  const doors = document.getElementById("doors");
 
   for (const kind of kinds) {
     const element = document.getElementById(DOOR_ELEMENTS[kind]);
@@ -53,7 +53,7 @@ function showDoors(kinds) {
     }
 
     // Re-appending moves existing DOM nodes into the server's preferred order.
-    door.append(element);
+    doors.append(element);
     element.hidden = false;
   }
 }
